@@ -3366,6 +3366,7 @@ static void build(void)
 		}
 		break;
 	case S_CREDITS:
+		add_item("Lead Developer", "Narceja", 0);
 		add_item("GallaOS", GALLA_VERSION, 0);
 		add_item("Layout from", "MustardOS", 0);
 		add_item("Input & audio ref", "RG OS", 0);
