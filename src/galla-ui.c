@@ -72,6 +72,11 @@
 #endif
 #define BT_SCAN     "/run/galla/bt-scan"         /* mac<TAB>paired<TAB>connected<TAB>name, written by `galla-bluetooth scan` */
 #define BT_PAIRED   "/run/galla/bt-paired"       /* same format, written by `list`, `connect`, `pair`, ... */
+#ifndef SCRAPER_BIN
+#define SCRAPER_BIN "/usr/bin/galla-scraper"     /* Configuration > Scraper: fetches artwork from SteamGridDB (see that script) */
+#endif
+#define SCRAPER_CFG GALLA_DIR "/scraper.cfg"     /* key=<SteamGridDB API key> and systems=<system dirs, empty = all>; read by galla-scraper */
+#define SCRAPER_ST  "/run/galla/scraper-status"  /* state<TAB>done<TAB>total<TAB>saved<TAB>missing<TAB>current game */
 #ifndef COREINST_BIN
 #define COREINST_BIN "/usr/bin/galla-coreinst"   /* package galla-coreinst: does the actual listing/installing */
 #endif
@@ -2149,7 +2154,7 @@ static void draw_footer(const Hint *h, int n)
 enum {
 	S_MAIN, S_GAMES, S_FAVS, S_HIST, S_APPS,
 	S_INFO, S_ACTIVITY, S_SHOTS, S_SPACE, S_TESTER, S_DETAILS, S_CREDITS, S_THIRD,
-	S_CONFIG, S_CFGPAGE, S_BIOS, S_TZ, S_BROWSE, S_COREINST, S_WIFI, S_COREOPTS, S_BTLIST
+	S_CONFIG, S_CFGPAGE, S_BIOS, S_TZ, S_BROWSE, S_COREINST, S_WIFI, S_COREOPTS, S_BTLIST, S_SCRSYS
 };
 
 typedef struct { char label[192]; char value[112]; int ref; } Item;
@@ -2200,12 +2205,14 @@ static const char *INFO_LABEL[NINFO] = {
 static const int INFO_TARGET[NINFO] = {
 	S_ACTIVITY, S_SHOTS, S_SPACE, S_TESTER, S_DETAILS, S_BIOS, S_CREDITS, -1, S_THIRD
 };
-#define NCFG 8
+#define NCFG 9
 #define CFG_BT 7                                       /* group index of Bluetooth (shown after Connectivity) */
+#define CFG_SCRAPER 8                                  /* group index of Scraper (shown after Bluetooth) */
+#define CFG_UPDATE 100                                 /* "Check for updates" row of the Configuration list (not a page) */
 static const char *CONFIG_LABEL[NCFG] = {
-	"General Settings", "Customisation", "Connectivity", "Emulators", "Power", "Storage", "Backup", "Bluetooth"
+	"General Settings", "Customisation", "Connectivity", "Emulators", "Power", "Storage", "Backup", "Bluetooth", "Scraper"
 };
-static const int CONFIG_ORDER[NCFG] = { 0, 1, 2, CFG_BT, 3, 4, 5, 6 };   /* display order; the numbers stay as the pages know them */
+static const int CONFIG_ORDER[NCFG] = { 0, 1, 2, CFG_BT, CFG_SCRAPER, 3, 4, 5, 6 };   /* display order; the numbers stay as the pages know them */
 
 static Item *add_item(const char *label, const char *value, int ref)
 {
@@ -2256,6 +2263,7 @@ static const char *screen_title(void)
 	case S_TZ:       return "Timezone";
 	case S_WIFI:     return "Wi-Fi Networks";
 	case S_BTLIST:   return ctx ? "Add Device" : "Paired Devices";
+	case S_SCRSYS:   return "Scrape Systems";
 	case S_COREOPTS: return copt_cname;
 	case S_BROWSE: {
 		const char *sl = bdepth ? strrchr(bdir, '/') : NULL;
@@ -2280,6 +2288,7 @@ static const char *screen_empty(void)
 	case S_WIFI:     return "No networks found - X to rescan";
 	case S_BTLIST:   return ctx ? "No devices found - X to rescan" : "No paired devices";
 	case S_COREOPTS: return "No settings for this core";
+	case S_SCRSYS:   return "No systems found";
 	}
 	return "Nothing to show";
 }
@@ -2689,6 +2698,190 @@ static void coreinst_remove(int i)
 	if (i >= 0 && i < ncrow && core_removable(&crow[i])) coreinst_run("remove", crow[i].file, NULL);
 }
 
+/* ------------------------------------------------------------ Scraper (Configuration > Scraper)
+ * Downloads box artwork from SteamGridDB into ROMS:/artwork/<path of the ROM>.png. The work is done by
+ * /usr/bin/galla-scraper, started in the background so the launcher stays usable; the page polls its status file. The
+ * API key and the chosen systems are kept in ROMS:/galla/scraper.cfg, which the script reads. */
+
+static char kb_buf[120];                             /* the on-screen keyboard (rename, Wi-Fi password, SteamGridDB key) */
+static int kb_r, kb_c, kb_shift;
+static int pw_kb, kb_sym;                            /* Wi-Fi password entry (reuses the rename keyboard); symbol page */
+static char sc_key[96];
+static unsigned char sc_on[MAXSYS];                  /* per system: scrape it (only used while sc_all is 0) */
+static int sc_all = 1;                               /* 1 = every system */
+static int sc_loaded;
+static pid_t spid;                                   /* running galla-scraper (0 = none) */
+static Uint32 sc_next;
+static char sc_state[12] = "idle", sc_cur[48];
+static int sc_done, sc_total, sc_saved, sc_missing;
+static int sc_kb;                                    /* the keyboard is open for the API key */
+
+static void sc_status_read(void)
+{
+	char ln[200], *f[6] = { NULL };
+	int n = 0;
+	FILE *fp = fopen(SCRAPER_ST, "r");
+	snprintf(sc_state, sizeof(sc_state), "idle");
+	sc_cur[0] = 0; sc_done = sc_total = sc_saved = sc_missing = 0;
+	if (!fp) return;
+	if (fgets(ln, sizeof(ln), fp)) {
+		ln[strcspn(ln, "\r\n")] = 0;
+		f[n++] = ln;
+		for (char *p = ln; *p && n < 6; p++)
+			if (*p == '\t') { *p = 0; f[n++] = p + 1; }
+		if (n >= 5) {
+			snprintf(sc_state, sizeof(sc_state), "%s", f[0]);
+			sc_done = atoi(f[1]); sc_total = atoi(f[2]); sc_saved = atoi(f[3]); sc_missing = atoi(f[4]);
+			if (n > 5) snprintf(sc_cur, sizeof(sc_cur), "%s", f[5]);
+		}
+	}
+	fclose(fp);
+}
+
+static void sc_load(void)
+{
+	char buf[2048], *p, *e;
+	sc_key[0] = 0; sc_all = 1; memset(sc_on, 0, sizeof(sc_on));
+	if (read_file(SCRAPER_CFG, buf, sizeof(buf))) return;
+	for (p = buf; p && *p; p = e ? e + 1 : NULL) {
+		e = strchr(p, '\n');
+		if (e) *e = 0;
+		p[strcspn(p, "\r")] = 0;
+		if (!strncmp(p, "key=", 4)) snprintf(sc_key, sizeof(sc_key), "%s", p + 4);
+		else if (!strncmp(p, "systems=", 8)) {
+			char *tok = p + 8;
+			while (*tok) {
+				char *sp = strchr(tok, ' '), d[32];
+				size_t l = sp ? (size_t)(sp - tok) : strlen(tok);
+				if (l && l < sizeof(d)) {
+					memcpy(d, tok, l); d[l] = 0;
+					for (int i = 0; i < nsys; i++) if (!strcmp(systems[i].dir, d)) { sc_on[i] = 1; sc_all = 0; }
+				}
+				if (!sp) break;
+				tok = sp + 1;
+			}
+		}
+	}
+}
+
+/* write key= and systems=, keeping any other line the user added by hand (styles=, dimensions=, overwrite=) */
+static int sc_save(void)
+{
+	char buf[2048] = "", tmp[PATH_MAX], *p, *e;
+	FILE *out;
+	snprintf(tmp, sizeof(tmp), "%s.tmp", SCRAPER_CFG);
+	if (!(out = fopen(tmp, "w"))) return -1;
+	fprintf(out, "key=%s\nsystems=", sc_key);
+	if (!sc_all) {
+		int first = 1;
+		for (int i = 0; i < nsys; i++) if (sc_on[i]) { fprintf(out, "%s%s", first ? "" : " ", systems[i].dir); first = 0; }
+	}
+	fputc('\n', out);
+	if (!read_file(SCRAPER_CFG, buf, sizeof(buf)))
+		for (p = buf; p && *p; p = e ? e + 1 : NULL) {
+			e = strchr(p, '\n');
+			if (e) *e = 0;
+			p[strcspn(p, "\r")] = 0;
+			if (*p && strncmp(p, "key=", 4) && strncmp(p, "systems=", 8)) fprintf(out, "%s\n", p);
+		}
+	if (fclose(out)) { remove(tmp); return -1; }
+	if (rename(tmp, SCRAPER_CFG)) { remove(tmp); return -1; }
+	return 0;
+}
+
+static void sc_value_systems(char *out, size_t n)
+{
+	int cnt = 0, last = -1;
+	if (sc_all) { snprintf(out, n, "All systems"); return; }
+	for (int i = 0; i < nsys; i++) if (sc_on[i]) { cnt++; last = i; }
+	if (cnt == 1) snprintf(out, n, "%s", systems[last].name);
+	else snprintf(out, n, "%d systems", cnt);
+}
+
+static void sc_value_key(char *out, size_t n)
+{
+	size_t l = strlen(sc_key);
+	if (!l) snprintf(out, n, "Not set");
+	else if (l > 6) snprintf(out, n, "%.4s...", sc_key);
+	else snprintf(out, n, "Set");
+}
+
+/* A on a system in the Systems list: flip it. "All systems" clears the picks; picking none falls back to all */
+static void sc_toggle(int ref)
+{
+	if (ref < 0) { sc_all = 1; memset(sc_on, 0, sizeof(sc_on)); }
+	else if (ref < nsys) {
+		if (sc_all) { sc_all = 0; memset(sc_on, 0, sizeof(sc_on)); }
+		sc_on[ref] ^= 1;
+		int any = 0;
+		for (int i = 0; i < nsys; i++) any |= sc_on[i];
+		if (!any) sc_all = 1;
+	}
+	if (sc_save()) show_notice("Could not save", "the scraper settings", "Is the SD card", "mounted?");
+}
+
+static void sc_start(void)
+{
+	if (spid) return;
+	if (!sc_key[0]) { show_notice("SteamGridDB key", "Enter your API key", "first. Get one in your", "steamgriddb.com profile"); return; }
+	wifi_status_read();
+	if (strcmp(wst, "connected")) { show_notice("No Wi-Fi connection", "Connect in Configuration", "> Connectivity, then", "try again"); return; }
+	if (sc_save()) { show_notice("Could not save", "the scraper settings", "Is the SD card", "mounted?"); return; }
+	mkdir("/run/galla", 0755);
+	remove(SCRAPER_ST);
+	pid_t p = fork();
+	if (p == 0) {
+		int nul = open("/dev/null", O_RDWR);
+		setpgid(0, 0);                                   /* own group, so Stop also ends curl */
+		if (nul >= 0) { dup2(nul, 0); dup2(nul, 1); dup2(nul, 2); }
+		execl(SCRAPER_BIN, "galla-scraper", "run", (char *)NULL);
+		_exit(127);
+	}
+	if (p > 0) { spid = p; setpgid(p, p); sc_status_read(); snprintf(sc_state, sizeof(sc_state), "running"); }
+	else show_notice("Scraper", "Could not start", "the scraper", "");
+}
+
+static void sc_stop(void)
+{
+	if (spid) kill(-spid, SIGTERM);
+}
+
+/* a finished scrape: tell the user how it went */
+static void sc_reap(void)
+{
+	int st;
+	char a[48], b[48];
+	if (!spid || waitpid(spid, &st, WNOHANG) != spid) return;
+	spid = 0;
+	st = WIFEXITED(st) ? WEXITSTATUS(st) : 255;
+	sc_status_read();
+	art_reload = 1;                                      /* pick up new covers for the highlighted game */
+	if (st == 0) {
+		snprintf(a, sizeof(a), "%d artwork saved", sc_saved);
+		snprintf(b, sizeof(b), "%d not found or failed", sc_missing);
+		if (!strcmp(sc_state, "stopped")) show_notice("Scraper stopped", a, b, "");
+		else show_notice("Scraping finished", a, b, "");
+	}
+	else if (st == 2) show_notice("SteamGridDB key", "Enter your API key", "first", "");
+	else if (st == 3) show_notice("SteamGridDB", "The API key was", "rejected. Check it", "and try again");
+	else if (st == 5) show_notice("Scraper", "Could not reach", "SteamGridDB. Check", "Wi-Fi and the clock");
+	else show_notice("Scraper", "Stopped unexpectedly", "", "");
+	if (scr == S_CFGPAGE && ctx == CFG_SCRAPER) { int keep = sel; build(); sel = keep < nitems ? keep : 0; }
+}
+
+static void sc_cfg_ok(int ref)
+{
+	if (ref == 0 && !spid) {                             /* API key: open the keyboard */
+		snprintf(kb_buf, sizeof(kb_buf), "%s", sc_key);
+		kb_r = 1; kb_c = 0; kb_shift = 0; kb_sym = 0; sc_kb = 1;
+	} else if (ref == 1) {
+		if (spid) return;
+		enter(S_SCRSYS, 0);
+	} else if (ref == 2) {
+		if (spid) sc_stop(); else sc_start();
+	}
+}
+
 /* ------------------------------------------------------------ Configuration > Emulators
  * One row per supported system. Left/Right switch the core the system runs by default among the ones that are
  * installed (the built-in core, plus anything installed from Applications > Core Installer); that is the same choice
@@ -3090,7 +3283,7 @@ static void build(void)
 	}
 	case S_CONFIG:
 		for (int i = 0; i < NCFG; i++) add_item(CONFIG_LABEL[CONFIG_ORDER[i]], "", CONFIG_ORDER[i]);
-		add_item("Check for updates", "", 8);
+		add_item("Check for updates", "", CFG_UPDATE);
 		break;
 	case S_CFGPAGE:
 		if (ctx == 0) {                              /* General Settings */
@@ -3135,6 +3328,22 @@ static void build(void)
 			}
 			add_item("Paired devices", "", 2);
 			add_item("Add device", "", 3);
+		} else if (ctx == CFG_SCRAPER) {             /* Scraper */
+			sc_value_key(buf, sizeof(buf));
+			add_item("SteamGridDB key", buf, 0);
+			sc_value_systems(buf, sizeof(buf));
+			add_item("Systems", buf, 1);
+			add_item(spid ? "Stop scraping" : "Start scraping", "", 2);
+			if (spid || strcmp(sc_state, "idle")) {
+				if (spid) {
+					if (sc_total) snprintf(buf, sizeof(buf), "%d / %d", sc_done, sc_total);
+					else snprintf(buf, sizeof(buf), "Starting");
+				}
+				else if (!strcmp(sc_state, "done") || !strcmp(sc_state, "stopped")) snprintf(buf, sizeof(buf), "%d saved, %d missed", sc_saved, sc_missing);
+				else snprintf(buf, sizeof(buf), "Failed");
+				add_item("Status", buf, 3);
+				if (spid && sc_cur[0]) add_item("Game", sc_cur, 4);
+			}
 		} else if (ctx == 3) {                       /* Emulators: every supported system and the core it runs */
 			load_corerows();
 			for (int i = 0; i < nsys; i++) {
@@ -3142,6 +3351,13 @@ static void build(void)
 				emu_value(i, buf, sizeof(buf));
 				add_item(systems[i].name, buf, i);
 			}
+		}
+		break;
+	case S_SCRSYS:
+		add_item("All systems", sc_all ? FAV_STAR : "", -1);
+		for (int i = 0; i < nsys; i++) {
+			if (i == unk_sys) continue;
+			add_item(systems[i].name, !sc_all && sc_on[i] ? FAV_STAR : "", i);
 		}
 		break;
 	case S_COREOPTS:
@@ -3182,6 +3398,12 @@ static void enter(int s, int c)
 	scr = s; ctx = c; sel = 0; scroll_pos = 0;
 	if (s == S_FAVS) fav_page = 0;
 	if (s == S_BROWSE) scan_roms();                   /* the Games menu: pick up new ROMs each time it opens */
+	if (s == S_CFGPAGE && c == CFG_SCRAPER) {         /* Scraper: re-read the key, systems and last result */
+		sc_load();
+		sc_status_read();
+		if (!spid && !strcmp(sc_state, "running")) snprintf(sc_state, sizeof(sc_state), "stopped");   /* the launcher restarted mid-run */
+		build();
+	}
 	build();
 }
 
@@ -3749,9 +3971,6 @@ static char opt_path[PATH_MAX];
 
 /* rename keyboard */
 static const char *const KB_ROWS[5] = { "1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm._ ", "()&'!+,#:~" };
-static char kb_buf[120];
-static int kb_r, kb_c, kb_shift;
-static int pw_kb, kb_sym;                             /* Wi-Fi password entry (reuses the rename keyboard); symbol page */
 static const char *const KB_SYM[5] = { "1234567890", "!@#$%^&*()", "-_=+[]{};:", "'\"<>,./?\\|", "`~ ()&#:!+" };
 static char pw_ssid[40];
 
@@ -3827,19 +4046,29 @@ static void opt_cycle(int row, int dir)
 
 static char kb_key(int r, int c)
 {
-	char ch = pw_kb && kb_sym ? KB_SYM[r][c] : KB_ROWS[r][c];
+	char ch = (pw_kb || sc_kb) && kb_sym ? KB_SYM[r][c] : KB_ROWS[r][c];
 	return (kb_shift && ch >= 'a' && ch <= 'z') ? (char)(ch - 32) : ch;
 }
 
 static void kb_type(char ch)
 {
 	size_t l = strlen(kb_buf);
-	if (l + 1 < sizeof(kb_buf) && l < (size_t)(pw_kb ? 63 : 100)) { kb_buf[l] = ch; kb_buf[l + 1] = 0; }
+	if (l + 1 < sizeof(kb_buf) && l < (size_t)(pw_kb ? 63 : sc_kb ? 80 : 100)) { kb_buf[l] = ch; kb_buf[l + 1] = 0; }
 }
 static void kb_back(void) { size_t l = strlen(kb_buf); if (l) kb_buf[l - 1] = 0; }
 
 static void kb_done(void)
 {
+	if (sc_kb) {                                       /* SteamGridDB API key: keep it */
+		size_t kl = strlen(kb_buf);
+		while (kl && kb_buf[kl - 1] == ' ') kb_buf[--kl] = 0;
+		snprintf(sc_key, sizeof(sc_key), "%s", kb_buf);
+		sc_kb = 0;
+		memset(kb_buf, 0, sizeof(kb_buf));
+		if (sc_save()) show_notice("Could not save", "the API key", "Is the SD card", "mounted?");
+		if (scr == S_CFGPAGE && ctx == CFG_SCRAPER) { int keep = sel; build(); sel = keep < nitems ? keep : 0; }
+		return;
+	}
 	if (pw_kb) {                                       /* Wi-Fi password: join the network */
 		pw_kb = 0;
 		wifi_connect(pw_ssid, kb_buf);
@@ -3861,9 +4090,9 @@ static void kb_input(int act, int rp)
 {
 	if (rp >= 0 && rp == BTN_STA_CODE) { kb_done(); return; }
 	if (rp >= 0 && rp == BTN_SEL_CODE) { kb_shift ^= 1; return; }
-	if (pw_kb && rp >= 0 && rp == kmap[M_Y]) { kb_sym ^= 1; return; }
+	if ((pw_kb || sc_kb) && rp >= 0 && rp == kmap[M_Y]) { kb_sym ^= 1; return; }
 	if (act == A_X) { kb_back(); return; }
-	if (act == A_BACK) { opt_kb = 0; if (pw_kb) { pw_kb = 0; memset(kb_buf, 0, sizeof(kb_buf)); } return; }
+	if (act == A_BACK) { opt_kb = 0; if (pw_kb || sc_kb) { pw_kb = sc_kb = 0; memset(kb_buf, 0, sizeof(kb_buf)); } return; }
 	if (act == A_UP) {
 		if (kb_r == 5) kb_c = clampi(kb_c * 4 + 1, 0, 9);
 		kb_r = kb_r > 0 ? kb_r - 1 : 5;
@@ -3970,7 +4199,7 @@ static void draw_keyboard(void)
 	rect_a(0, 0, LW, LH, K_BLACK, 200);
 	pshadow(x, y, dw, dh, 160);
 	pbox(x, y, dw, dh, K_REDD, K_WHITE);
-	text(pw_kb ? "Wi-Fi password" : "Rename", 1, K_WHITE, LW / 2, y + 7, T_C | T_BOLD, 255);
+	text(sc_kb ? "SteamGridDB key" : pw_kb ? "Wi-Fi password" : "Rename", 1, K_WHITE, LW / 2, y + 7, T_C | T_BOLD, 255);
 	pbox(x + 8, y + 18, dw - 16, 14, K_BLACK, K_REDL);
 	snprintf(shown, sizeof(shown), "%s%s", tail, (SDL_GetTicks() / 400) & 1 ? "_" : " ");
 	text(shown, 1, K_WHITE, x + 12, y + 22, T_L, 255);
@@ -3989,7 +4218,7 @@ static void draw_keyboard(void)
 		if (b == 0 && kb_shift) rect(cx, cy + ch - 2, bw - 2, 2, K_WHITE);
 		text(BTN[b], 1, K_WHITE, cx + (bw - 2) / 2, cy + 3, T_C | T_FLAT, 255);
 	}
-	text(pw_kb ? "SEL shift Y sym START ok X del" : "SEL shift  START done  X del", 1, K_DIM, LW / 2, y + dh - 11, T_C, 255);
+	text(pw_kb || sc_kb ? "SEL shift Y sym START ok X del" : "SEL shift  START done  X del", 1, K_DIM, LW / 2, y + dh - 11, T_C, 255);
 }
 
 /* A on a network: open ones join straight away, secured ones ask for the password first */
@@ -4057,7 +4286,7 @@ static void draw_frame(float dt, float t, Uint32 now, float fade)
 	draw_background(dt, t);
 	draw_header(scr == S_MAIN ? "GALLA" : screen_title(), scr == S_MAIN);
 
-	switch (scr == S_CFGPAGE && (ctx <= 3 || ctx == CFG_BT) ? -1 : scr) {   /* -1: pages with settings are lists, drawn by default: */
+	switch (scr == S_CFGPAGE && (ctx <= 3 || ctx == CFG_BT || ctx == CFG_SCRAPER) ? -1 : scr) {   /* -1: pages with settings are lists, drawn by default: */
 	case S_MAIN: {
 		Hint h[] = { { "A", "Select" } };
 		draw_main(dt, now);
@@ -4078,7 +4307,7 @@ static void draw_frame(float dt, float t, Uint32 now, float fade)
 		break;
 	}
 	default: {
-		int act = scr == S_INFO || scr == S_CONFIG || scr == S_CFGPAGE || scr == S_TZ || scr == S_APPS || is_game_list();
+		int act = scr == S_INFO || scr == S_CONFIG || scr == S_CFGPAGE || scr == S_TZ || scr == S_SCRSYS || scr == S_APPS || is_game_list();
 		Hint h[4];
 		int n = 0;
 		if (scr == S_COREINST && nitems) {
@@ -4116,6 +4345,21 @@ static void draw_frame(float dt, float t, Uint32 now, float fade)
 			draw_footer(h, n);
 			break;
 		}
+		if (scr == S_SCRSYS) {
+			h[n].glyph = "A"; h[n++].label = "Toggle";
+			h[n].glyph = "B"; h[n++].label = "Back";
+			draw_list(dt, now);
+			draw_footer(h, n);
+			break;
+		}
+		if (scr == S_CFGPAGE && ctx == CFG_SCRAPER && nitems) {
+			int r = items[sel].ref;
+			h[n].glyph = "A"; h[n++].label = r == 0 ? "Edit" : r == 1 ? "Choose" : r == 2 ? (spid ? "Stop" : "Start") : "Select";
+			h[n].glyph = "B"; h[n++].label = "Back";
+			draw_list(dt, now);
+			draw_footer(h, n);
+			break;
+		}
 		if (scr == S_WIFI) {
 			h[n].glyph = "A"; h[n++].label = "Join";
 			h[n].glyph = "B"; h[n++].label = "Back";
@@ -4134,7 +4378,7 @@ static void draw_frame(float dt, float t, Uint32 now, float fade)
 	}
 	if (opt_open) { draw_options(); if (opt_kb) draw_keyboard(); }
 	if (confirm) draw_confirm();
-	if (pw_kb) draw_keyboard();
+	if (pw_kb || sc_kb) draw_keyboard();
 	if (wpid) draw_busy();
 	if (notice[0][0]) draw_notice();
 	if (update_dialog) draw_update_dialog();
@@ -4218,7 +4462,7 @@ static void handle_ok(int *quit)
 		if (INFO_TARGET[items[sel].ref] < 0) { *quit = 2; break; }   /* reload frontend */
 		enter(INFO_TARGET[items[sel].ref], 0);
 		break;
-	case S_CONFIG: if (nitems) { if (items[sel].ref == 8) update_start_check(); else enter(S_CFGPAGE, items[sel].ref); } break;
+	case S_CONFIG: if (nitems) { if (items[sel].ref == CFG_UPDATE) update_start_check(); else enter(S_CFGPAGE, items[sel].ref); } break;
 	case S_WIFI:
 		if (!nitems) break;
 		wifi_pick(items[sel].ref);
@@ -4229,10 +4473,14 @@ static void handle_ok(int *quit)
 	case S_COREOPTS:
 		copt_adjust(1);
 		break;
+	case S_SCRSYS:
+		if (nitems) { int keep = sel; sc_toggle(items[sel].ref); build(); sel = keep < nitems ? keep : 0; }
+		break;
 	case S_CFGPAGE:
 		if (ctx == 3 && nitems) { emu_open(items[sel].ref); break; }
 		if (ctx == 2 && nitems) { wifi_cfg_ok(items[sel].ref); break; }
 		if (ctx == CFG_BT && nitems) { bt_cfg_ok(items[sel].ref); break; }
+		if (ctx == CFG_SCRAPER && nitems) { sc_cfg_ok(items[sel].ref); break; }
 		if (ctx > 1 || !nitems) break;
 		if (ctx == 1) { custom_step(items[sel].ref, 1); build(); }
 		else if (items[sel].ref == 0) enter(S_TZ, 0);
@@ -4508,7 +4756,7 @@ int main(void)
 			} else if (confirm) {
 				if (act == A_OK) { do_power(confirm); confirm = 0; }
 				else if (act == A_BACK) confirm = 0;
-			} else if (pw_kb) {
+			} else if (pw_kb || sc_kb) {
 				kb_input(act, rp);
 			} else if (opt_open) {
 				opt_input(act, rp);
@@ -4561,6 +4809,12 @@ int main(void)
 		}
 
 		wifi_reap();
+		sc_reap();
+		if (spid && now >= sc_next) {                  /* progress of a running scrape */
+			sc_next = now + 1000;
+			sc_status_read();
+			if (scr == S_CFGPAGE && ctx == CFG_SCRAPER && !notice[0][0]) { int keep = sel; build(); sel = keep < nitems ? keep : 0; }
+		}
 		if (update_dialog) update_poll();
 		if (scr == S_CFGPAGE && ctx == CFG_BT && !wpid && now >= wst_next) {   /* keep the Bluetooth status current */
 			char o[sizeof(bst) + sizeof(bname) + 16], n2[sizeof(o)];
