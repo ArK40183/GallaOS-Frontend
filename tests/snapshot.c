@@ -136,6 +136,26 @@ int main(int argc, char **argv)
 	{ char v[16] = ""; read_file(GALLA_DIR "/powerbtn", v, sizeof(v)); v[strcspn(v, "\r\n")] = 0;
 	  if (!strcmp(v, "Off") && !powerbtn_on()) puts("powerbtn: off ok"); else { printf("powerbtn: FAIL (%s)\n", v); return 1; } }
 	powerbtn_toggle(); if (powerbtn_on()) puts("powerbtn: sleep ok"); else { puts("powerbtn: FAIL toggle back"); return 1; }
+	/* Power > Auto-sleep after idle: Never by default, steps through the presets and wraps (the galla-power daemon reads the file) */
+	unlink(GALLA_DIR "/autosleep");
+	build(); snap("power_page_autosleep_never", 12);
+	{ int seq[] = { 60, 120, 300, 600, 900, 1800, 0 }, ok = autosleep_get() == 0;
+	  for (int i = 0; ok && i < 7; i++) { power_change(1, 1); ok = autosleep_get() == seq[i]; }
+	  power_change(1, -1); ok = ok && autosleep_get() == 1800;                       /* Left from Never wraps to the longest */
+	  power_change(1, -1); ok = ok && autosleep_get() == 900;
+	  build(); snap("power_page_autosleep_15min", 12);
+	  { FILE *f = fopen(GALLA_DIR "/autosleep", "w"); if (f) { fputs("200\n", f); fclose(f); } }   /* hand-edited, between presets */
+	  { char l[48]; autosleep_label(l, sizeof(l)); ok = ok && !strcmp(l, "3 min 20 sec"); }
+	  power_change(1, 1); ok = ok && autosleep_get() == 300;
+	  { FILE *f = fopen(GALLA_DIR "/autosleep", "w"); if (f) { fputs("200\n", f); fclose(f); } }
+	  power_change(1, -1); ok = ok && autosleep_get() == 120;
+	  { FILE *f = fopen(GALLA_DIR "/autosleep", "w"); if (f) { fputs("3\n", f); fclose(f); } }   /* below the minimum: counts as Never */
+	  ok = ok && autosleep_get() == 0;
+	  power_change(1, 1); ok = ok && autosleep_get() == 60;
+	  power_change(0, 1); ok = ok && autosleep_get() == 60 && !powerbtn_on();         /* row 0 is still the power button */
+	  power_change(0, 1);
+	  unlink(GALLA_DIR "/autosleep");
+	  if (ok) puts("autosleep: ok"); else { puts("autosleep: FAIL"); return 1; } }
 	scr = S_CONFIG; sp = 1;
 	/* Customisation: boot / power-off animation switches (default On, saved as On/Off) */
 	remove(BOOTANIM_FILE); remove(POWERANIM_FILE);
