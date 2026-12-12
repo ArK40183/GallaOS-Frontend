@@ -2915,7 +2915,7 @@ static void wifi_reap(void)
 			snprintf(b, sizeof(b), "%.40s", wpend);
 			show_notice("Wi-Fi", "Connected to", b, "");
 			if (scr == S_WIFI) go_back();
-		} else if (st == 2) show_notice("Wi-Fi", "Password must be", "8 to 63 characters", "");
+		} else if (st == 2) show_notice("Wi-Fi", "Password must be", "8-63 characters or", "a 64-digit hex key");
 		else if (st == 3) show_notice("Wi-Fi", "Could not connect", "Wrong password or", "network out of range");
 		else if (st == 4) show_notice("Wi-Fi", "Joined, but no IP", "address was given", "Check the router");
 		else show_notice("Wi-Fi", "Could not connect", "Is Wi-Fi turned on?", "");
@@ -4607,7 +4607,7 @@ static void wifi_pick(int i)
 	if (i < 0 || i >= nwnets) return;
 	snprintf(pw_ssid, sizeof(pw_ssid), "%s", wnets[i].ssid);
 	if (!wnets[i].secure) { wifi_connect(pw_ssid, ""); return; }
-	osk_open(&(OskCfg){ .title = "Wi-Fi password", .hint = pw_ssid, .maxlen = 63, .minlen = 8, .flags = OSK_PASSWORD, .done = wifi_pw_done });
+	osk_open(&(OskCfg){ .title = "Wi-Fi password", .hint = pw_ssid, .maxlen = 64, .minlen = 8,   /* 8-63 characters, or a 64-digit hex key: galla-wifi checks which */ .flags = OSK_PASSWORD, .done = wifi_pw_done });
 }
 
 static void ssh_pw_done(const char *text, void *ud)
