@@ -2198,11 +2198,47 @@ static void perfmode_step(int dir)
 	(void)!system("/usr/bin/galla-perf apply >/dev/null 2>&1 &");
 }
 
-/* one Power row: 0 power button, 1 auto-sleep after idle, 2 performance mode. dir: +1 = A / Right, -1 = Left */
+/* Configuration > Power > Low-battery behavior: Off (default) or On (Battery saver at 10%). Saved as On/Off in
+ * ROMS:/galla/lowbatt. The galla-perf watcher does the switching (it also works inside a game) and leaves the chosen
+ * performance mode alone, so that mode returns once the battery is charging or back above 15%. While it is in force
+ * galla-perf keeps the flag file below, and the Performance mode row says so. */
+#define LOWBATT_FILE GALLA_DIR "/lowbatt"
+#ifndef LOWBATT_ACTIVE
+#define LOWBATT_ACTIVE "/run/galla/lowbatt.active"
+#endif
+
+static int lowbatt_on(void)
+{
+	char v[16];
+	int i;
+	if (read_file(LOWBATT_FILE, v, sizeof(v))) return 0;
+	v[strcspn(v, "\r\n ")] = 0;
+	for (i = 0; v[i]; i++) v[i] = (char)tolower((unsigned char)v[i]);
+	return !strcmp(v, "on") || !strcmp(v, "1") || !strcmp(v, "yes") || !strcmp(v, "true") || !strcmp(v, "enabled") || !strcmp(v, "saver");
+}
+
+static void lowbatt_toggle(void)
+{
+	int on = !lowbatt_on();                            /* decided before fopen("w") empties the file */
+	FILE *f = fopen(LOWBATT_FILE, "w");
+	if (f) { fprintf(f, "%s\n", on ? "On" : "Off"); fclose(f); }
+	(void)!system("/usr/bin/galla-perf apply >/dev/null 2>&1 &");   /* re-checks the battery now */
+}
+
+/* what the Performance mode row shows: the chosen mode, or Battery saver while the low-battery behavior holds it there */
+static const char *perfmode_shown(void)
+{
+	if (lowbatt_on() && access(LOWBATT_ACTIVE, F_OK) == 0) return "Saver (low batt)";
+	return PERFMODE_NAME[perfmode_get()];
+}
+
+/* one Power row: 0 power button, 1 auto-sleep after idle, 2 performance mode, 3 low-battery behavior.
+ * dir: +1 = A / Right, -1 = Left */
 static void power_change(int ref, int dir)
 {
 	if (ref == 1) autosleep_step(dir);
 	else if (ref == 2) perfmode_step(dir);
+	else if (ref == 3) lowbatt_toggle();
 	else powerbtn_toggle();
 }
 
@@ -3580,7 +3616,8 @@ static void build(void)
 			}
 		} else if (ctx == 4) {                       /* Power */
 			add_item("Power button", powerbtn_on() ? "Sleep" : "Off", 0);
-			add_item("Performance mode", PERFMODE_NAME[perfmode_get()], 2);
+			add_item("Performance mode", perfmode_shown(), 2);
+			add_item("Low-battery behavior", lowbatt_on() ? "On at 10%" : "Off", 3);
 			autosleep_label(buf, sizeof(buf));
 			add_item("Auto-sleep after idle", buf, 1);
 		}
