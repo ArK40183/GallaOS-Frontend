@@ -2171,10 +2171,38 @@ static void autosleep_step(int dir)
 
 static void autosleep_label(char *out, size_t n) { secs_label(autosleep_get(), out, n); }
 
-/* one Power row: 0 power button, 1 auto-sleep after idle. dir: +1 = A / Right, -1 = Left */
+/* Configuration > Power > Performance mode: Battery saver, Balanced (default) or High performance. Saved as that text in
+ * ROMS:/galla/perfmode. /usr/bin/galla-perf turns it into a CPU governor and clock limit: at boot, after every change
+ * here (run below, in the background), and at the start of every game. */
+#define PERFMODE_FILE GALLA_DIR "/perfmode"
+static const char *const PERFMODE_NAME[] = { "Battery saver", "Balanced", "High performance" };
+#define NPERFMODE 3
+
+static int perfmode_get(void)
+{
+	char v[32];
+	int i;
+	if (read_file(PERFMODE_FILE, v, sizeof(v))) return 1;
+	v[strcspn(v, "\r\n")] = 0;
+	for (i = 0; v[i]; i++) v[i] = (char)tolower((unsigned char)v[i]);
+	if (strstr(v, "sav") || strstr(v, "batt") || !strncmp(v, "low", 3) || !strncmp(v, "eco", 3)) return 0;
+	if (strstr(v, "perf") || !strncmp(v, "high", 4) || !strncmp(v, "max", 3) || !strncmp(v, "turbo", 5)) return 2;
+	return 1;
+}
+
+static void perfmode_step(int dir)
+{
+	int v = (perfmode_get() + (dir > 0 ? 1 : NPERFMODE - 1)) % NPERFMODE;
+	FILE *f = fopen(PERFMODE_FILE, "w");
+	if (f) { fprintf(f, "%s\n", PERFMODE_NAME[v]); fclose(f); }
+	(void)!system("/usr/bin/galla-perf apply >/dev/null 2>&1 &");
+}
+
+/* one Power row: 0 power button, 1 auto-sleep after idle, 2 performance mode. dir: +1 = A / Right, -1 = Left */
 static void power_change(int ref, int dir)
 {
 	if (ref == 1) autosleep_step(dir);
+	else if (ref == 2) perfmode_step(dir);
 	else powerbtn_toggle();
 }
 
@@ -3552,6 +3580,7 @@ static void build(void)
 			}
 		} else if (ctx == 4) {                       /* Power */
 			add_item("Power button", powerbtn_on() ? "Sleep" : "Off", 0);
+			add_item("Performance mode", PERFMODE_NAME[perfmode_get()], 2);
 			autosleep_label(buf, sizeof(buf));
 			add_item("Auto-sleep after idle", buf, 1);
 		}
