@@ -293,7 +293,6 @@ static void free_games(void)
 
 #define PL 512
 #define MAXL 64
-#define MAXFAV 512
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -635,33 +634,51 @@ static int write_lines(const char *file, char in[][PL], int n)
 	return 0;
 }
 
-/* favourites are cached: list builds call is_fav() once per game, which used to re-read the file each time */
-static int fav_valid;
+/* favourites have no limit; they are cached because list builds call is_fav() once per game */
+static int fav_valid, fav_page, fav_pages = 1;
+static char (*favs)[PL];
+static int nfavs;
+
+/* Returns -1 if out of memory, so that a save never replaces the list with a partial one. */
+static int fav_load(void)
+{
+	if (fav_valid) return 0;
+	int lines = 1, c;
+	FILE *f = fopen(FAV_FILE, "r");
+	if (f) {
+		while ((c = fgetc(f)) != EOF) if (c == '\n') lines++;
+		fclose(f);
+	}
+	char (*l)[PL] = realloc(favs, (size_t)(lines + 1) * PL);   /* +1: room to add one */
+	if (!l) return -1;
+	favs = l;
+	nfavs = read_lines(FAV_FILE, favs, lines);
+	fav_valid = 1;
+	return 0;
+}
 
 static int is_fav(const char *path)
 {
-	static char l[MAXFAV][PL];
-	static int n;
-	if (!fav_valid) { n = read_lines(FAV_FILE, l, MAXFAV); fav_valid = 1; }
-	for (int i = 0; i < n; i++) if (!strcmp(l[i], path)) return 1;
+	if (fav_load()) return 0;
+	for (int i = 0; i < nfavs; i++) if (!strcmp(favs[i], path)) return 1;
 	return 0;
 }
 
 static int toggle_fav(const char *path)
 {
-	static char l[MAXFAV][PL];
-	int n = read_lines(FAV_FILE, l, MAXFAV), found = -1;
-	for (int i = 0; i < n; i++) if (!strcmp(l[i], path)) found = i;
-	if (found >= 0) {
-		for (int i = found; i + 1 < n; i++) memcpy(l[i], l[i + 1], PL);
-		n--;
-	} else if (n < MAXFAV) {
-		snprintf(l[n++], PL, "%s", path);
-	} else {
-		return 1;                                     /* full */
-	}
 	fav_valid = 0;
-	return write_lines(FAV_FILE, l, n);
+	if (fav_load()) return -1;
+	int found = -1;
+	for (int i = 0; i < nfavs; i++) if (!strcmp(favs[i], path)) found = i;
+	if (found >= 0) {
+		for (int i = found; i + 1 < nfavs; i++) memcpy(favs[i], favs[i + 1], PL);
+		nfavs--;
+	} else {
+		snprintf(favs[nfavs++], PL, "%s", path);
+	}
+	int r = write_lines(FAV_FILE, favs, nfavs);
+	fav_valid = 0;
+	return r;
 }
 
 static void push_history(const char *path)
@@ -2214,6 +2231,11 @@ static Item *add_item(const char *label, const char *value, int ref)
 
 static const char *screen_title(void)
 {
+	if (scr == S_FAVS && fav_pages > 1) {
+		static char t[32];
+		snprintf(t, sizeof(t), "Favourites %d/%d", fav_page + 1, fav_pages);
+		return t;
+	}
 	switch (scr) {
 	case S_GAMES:    return ctx == SYS_ALL ? SYS_NAME_ALL : systems[ctx].name;
 	case S_FAVS:     return "Collection";
@@ -2300,11 +2322,30 @@ static const char *FAV_STAR = "\xE2\x98\x85";   /* U+2605, drawn with the built-
 
 static void add_game_items(const char *file)
 {
-	static char l[MAXFAV][PL];
-	int n = read_lines(file, l, MAXFAV);
+	static char l[MAXL][PL];
+	int n = read_lines(file, l, MAXL);
 	for (int i = 0; i < n; i++) {
 		int gi = find_game(l[i]);
 		if (gi >= 0) add_item(games[gi].title, is_fav(games[gi].path) ? FAV_STAR : "", gi);
+	}
+}
+
+static int list_vis(void);
+
+/* Favourites are shown one screenful per page. Only games still on the card are counted. */
+static void add_fav_items(void)
+{
+	int per = list_vis(), shown = 0;
+	fav_valid = 0;
+	if (fav_load()) return;
+	for (int i = 0; i < nfavs; i++) if (find_game(favs[i]) >= 0) shown++;
+	fav_pages = shown ? (shown + per - 1) / per : 1;
+	if (fav_page >= fav_pages) fav_page = fav_pages - 1;
+	for (int i = 0, k = 0; i < nfavs; i++) {
+		int gi = find_game(favs[i]);
+		if (gi < 0) continue;
+		if (k / per == fav_page) add_item(games[gi].title, FAV_STAR, gi);
+		k++;
 	}
 }
 
@@ -2323,10 +2364,11 @@ static int count_apps(void)
 
 static void refresh_main(void)
 {
-	static char l[MAXFAV][PL];
+	static char l[MAXL][PL];
 	int n;
 	snprintf(main_desc[0], sizeof(main_desc[0]), "%d game%s on card", ngames, ngames == 1 ? "" : "s");
-	n = read_lines(FAV_FILE, l, MAXFAV);
+	fav_valid = 0;
+	n = fav_load() ? 0 : nfavs;
 	snprintf(main_desc[1], sizeof(main_desc[1]), "%d favourite%s", n, n == 1 ? "" : "s");
 	n = read_lines(HIST_FILE, l, MAXL);
 	snprintf(main_desc[2], sizeof(main_desc[2]), "%d recently played", n);
@@ -2903,7 +2945,7 @@ static void build(void)
 		if (nitems > start) qsort(&items[start], nitems - start, sizeof(Item), cmp_item_label);
 		break;
 	}
-	case S_FAVS: add_game_items(FAV_FILE); break;
+	case S_FAVS: add_fav_items(); break;
 	case S_HIST: add_game_items(HIST_FILE); break;
 	case S_APPS: {
 		static const char *ext[] = { ".sh" };
@@ -3138,6 +3180,7 @@ static void enter(int s, int c)
 	if (sp < 10) { stk[sp].scr = scr; stk[sp].ctx = ctx; stk[sp].sel = sel; sp++; }
 	if (scr == S_MAIN) main_sel = sel;
 	scr = s; ctx = c; sel = 0; scroll_pos = 0;
+	if (s == S_FAVS) fav_page = 0;
 	if (s == S_BROWSE) scan_roms();                   /* the Games menu: pick up new ROMs each time it opens */
 	build();
 }
@@ -3272,6 +3315,7 @@ static void draw_main(float dt, Uint32 now)
 /* row height by font size and density; the list area is 176 logical px tall, so rows per screen = 176 / ROW_H */
 #define ROW_H      (font_large ? (dense ? 19 : 24) : (dense ? 12 : 16))
 #define LIST_VIS   (176 / ROW_H)
+static int list_vis(void) { return LIST_VIS > 0 ? LIST_VIS : 1; }
 #define FSC        (font_large ? 2 : 1)     /* list text scale */
 #define LIST_X     MARGIN
 #define COVER      80                       /* cover art is pre-scaled to fit 80x80 */
@@ -4425,6 +4469,14 @@ int main(void)
 				else if (act == A_OK) handle_ok(&quit);
 			} else {
 				if (rp >= 0 && rp == BTN_SEL_CODE && is_game_list() && nitems) select_options();
+				else if (scr == S_FAVS && fav_pages > 1 && nitems &&
+				         (act == A_LEFT || act == A_RIGHT || (act == A_UP && sel == 0) || (act == A_DOWN && sel == nitems - 1))) {
+					int back = act == A_LEFT || act == A_UP;
+					fav_page = (fav_page + (back ? fav_pages - 1 : 1)) % fav_pages;
+					build();
+					sel = act == A_UP ? nitems - 1 : 0;
+					scroll_pos = 0;
+				}
 				else if (act == A_UP && nitems) sel = sel > 0 ? sel - 1 : nitems - 1;
 				else if (act == A_DOWN && nitems) sel = sel + 1 < nitems ? sel + 1 : 0;
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx <= 1) settings_adjust(act == A_RIGHT ? 1 : -1);
@@ -4451,8 +4503,7 @@ int main(void)
 					int r = toggle_fav(games[items[sel].ref].path);
 					build();
 					sel = keep < nitems ? keep : (nitems ? nitems - 1 : 0);
-					if (r > 0) show_notice("Favourites full", "Remove one first", "", "");
-					else if (r < 0) show_notice("Could not save", "favourites", "Is the SD card", "mounted?");
+					if (r < 0) show_notice("Could not save", "favourites", "Is the SD card", "mounted?");
 				}
 			}
 		}
