@@ -73,7 +73,7 @@
 #define BT_SCAN     "/run/galla/bt-scan"         /* mac<TAB>paired<TAB>connected<TAB>name, written by `galla-bluetooth scan` */
 #define BT_PAIRED   "/run/galla/bt-paired"       /* same format, written by `list`, `connect`, `pair`, ... */
 #ifndef SCRAPER_BIN
-#define SCRAPER_BIN "/usr/bin/galla-scraper"     /* Configuration > Scraper: fetches artwork from SteamGridDB (see that script) */
+#define SCRAPER_BIN "/usr/bin/galla-scraper"     /* Configuration > Scraper: fetches box artwork (see that script) */
 #endif
 #define SCRAPER_CFG GALLA_DIR "/scraper.cfg"     /* key=<SteamGridDB API key> and systems=<system dirs, empty = all>; read by galla-scraper */
 #define SCRAPER_ST  "/run/galla/scraper-status"  /* state<TAB>done<TAB>total<TAB>saved<TAB>missing<TAB>current game */
@@ -2706,8 +2706,9 @@ static void coreinst_remove(int i)
 #include "galla-osk.h"                               /* OSK: the on-screen keyboard every text box uses (rename, Wi-Fi password, SteamGridDB key) */
 
 static char sc_key[96];
-static int sc_src;                                   /* 0 = SteamGridDB (needs the key), 1 = libretro thumbnail server (no key) */
-static const char *const SC_SRC_NAME[2] = { "SteamGridDB", "Libretro" };
+static int sc_src;                                   /* 0 = SteamGridDB (needs the key), 1 = libretro thumbnail server, 2 = LaunchBox */
+static const char *const SC_SRC_NAME[3] = { "SteamGridDB", "Libretro", "LaunchBox" };
+static const char *const SC_SRC_ID[3] = { "sgdb", "libretro", "launchbox" };
 static unsigned char sc_on[MAXSYS];                  /* per system: scrape it (only used while sc_all is 0) */
 static int sc_all = 1;                               /* 1 = every system */
 static int sc_loaded;
@@ -2748,7 +2749,7 @@ static void sc_load(void)
 		if (e) *e = 0;
 		p[strcspn(p, "\r")] = 0;
 		if (!strncmp(p, "key=", 4)) snprintf(sc_key, sizeof(sc_key), "%s", p + 4);
-		else if (!strncmp(p, "source=", 7)) sc_src = !strcmp(p + 7, "libretro");
+		else if (!strncmp(p, "source=", 7)) sc_src = !strcmp(p + 7, "libretro") ? 1 : !strcmp(p + 7, "launchbox") ? 2 : 0;
 		else if (!strncmp(p, "systems=", 8)) {
 			char *tok = p + 8;
 			while (*tok) {
@@ -2772,7 +2773,7 @@ static int sc_save(void)
 	FILE *out;
 	snprintf(tmp, sizeof(tmp), "%s.tmp", SCRAPER_CFG);
 	if (!(out = fopen(tmp, "w"))) return -1;
-	fprintf(out, "source=%s\nkey=%s\nsystems=", sc_src ? "libretro" : "sgdb", sc_key);
+	fprintf(out, "source=%s\nkey=%s\nsystems=", SC_SRC_ID[sc_src], sc_key);
 	if (!sc_all) {
 		int first = 1;
 		for (int i = 0; i < nsys; i++) if (sc_on[i]) { fprintf(out, "%s%s", first ? "" : " ", systems[i].dir); first = 0; }
@@ -2865,15 +2866,16 @@ static void sc_reap(void)
 	}
 	else if (st == 2) show_notice("SteamGridDB key", "Enter your API key", "first", "");
 	else if (st == 3) show_notice("SteamGridDB", "The API key was", "rejected. Check it", "and try again");
-	else if (st == 5) show_notice("Scraper", "Could not reach", "SteamGridDB. Check", "Wi-Fi and the clock");
+	else if (st == 5) show_notice("Scraper", "Could not reach", SC_SRC_NAME[sc_src], "Check Wi-Fi, clock");
+	else if (st == 6) show_notice("LaunchBox", "Could not read", "the database. Check", "free space on card");
 	else show_notice("Scraper", "Stopped unexpectedly", "", "");
 	if (scr == S_CFGPAGE && ctx == CFG_SCRAPER) { int keep = sel; build(); sel = keep < nitems ? keep : 0; }
 }
 
-static void sc_source_cycle(void)
+static void sc_source_cycle(int step)
 {
 	if (spid) return;
-	sc_src = !sc_src;
+	sc_src = (sc_src + step + 3) % 3;
 	if (sc_save()) show_notice("Could not save", "the scraper settings", "Is the SD card", "mounted?");
 }
 
@@ -2886,7 +2888,7 @@ static void sc_key_done(const char *text, void *ud)
 
 static void sc_cfg_ok(int ref)
 {
-	if (ref == 5) { sc_source_cycle(); return; }
+	if (ref == 5) { sc_source_cycle(1); return; }
 	if (ref == 0 && !spid) {                             /* API key: open the keyboard */
 		osk_open(&(OskCfg){ .title = "SteamGridDB key", .hint = "API key", .text = sc_key, .maxlen = 80, .done = sc_key_done });
 	} else if (ref == 1) {
@@ -4701,7 +4703,7 @@ int main(void)
 				else if (act == A_UP && nitems) sel = sel > 0 ? sel - 1 : nitems - 1;
 				else if (act == A_DOWN && nitems) sel = sel + 1 < nitems ? sel + 1 : 0;
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx <= 1) settings_adjust(act == A_RIGHT ? 1 : -1);
-				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx == CFG_SCRAPER && nitems && items[sel].ref == 5) { int keep = sel; sc_source_cycle(); build(); sel = keep < nitems ? keep : 0; }
+				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx == CFG_SCRAPER && nitems && items[sel].ref == 5) { int keep = sel; sc_source_cycle(act == A_LEFT ? -1 : 1); build(); sel = keep < nitems ? keep : 0; }
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx == 3) emu_adjust(act == A_RIGHT ? 1 : -1);
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_COREOPTS) copt_adjust(act == A_RIGHT ? 1 : -1);
 				else if (act == A_X && scr == S_COREOPTS) copt_reset();
