@@ -2707,6 +2707,8 @@ static char kb_buf[120];                             /* the on-screen keyboard (
 static int kb_r, kb_c, kb_shift;
 static int pw_kb, kb_sym;                            /* Wi-Fi password entry (reuses the rename keyboard); symbol page */
 static char sc_key[96];
+static int sc_src;                                   /* 0 = SteamGridDB (needs the key), 1 = libretro thumbnail server (no key) */
+static const char *const SC_SRC_NAME[2] = { "SteamGridDB", "Libretro" };
 static unsigned char sc_on[MAXSYS];                  /* per system: scrape it (only used while sc_all is 0) */
 static int sc_all = 1;                               /* 1 = every system */
 static int sc_loaded;
@@ -2741,13 +2743,14 @@ static void sc_status_read(void)
 static void sc_load(void)
 {
 	char buf[2048], *p, *e;
-	sc_key[0] = 0; sc_all = 1; memset(sc_on, 0, sizeof(sc_on));
+	sc_key[0] = 0; sc_all = 1; sc_src = 0; memset(sc_on, 0, sizeof(sc_on));
 	if (read_file(SCRAPER_CFG, buf, sizeof(buf))) return;
 	for (p = buf; p && *p; p = e ? e + 1 : NULL) {
 		e = strchr(p, '\n');
 		if (e) *e = 0;
 		p[strcspn(p, "\r")] = 0;
 		if (!strncmp(p, "key=", 4)) snprintf(sc_key, sizeof(sc_key), "%s", p + 4);
+		else if (!strncmp(p, "source=", 7)) sc_src = !strcmp(p + 7, "libretro");
 		else if (!strncmp(p, "systems=", 8)) {
 			char *tok = p + 8;
 			while (*tok) {
@@ -2771,7 +2774,7 @@ static int sc_save(void)
 	FILE *out;
 	snprintf(tmp, sizeof(tmp), "%s.tmp", SCRAPER_CFG);
 	if (!(out = fopen(tmp, "w"))) return -1;
-	fprintf(out, "key=%s\nsystems=", sc_key);
+	fprintf(out, "source=%s\nkey=%s\nsystems=", sc_src ? "libretro" : "sgdb", sc_key);
 	if (!sc_all) {
 		int first = 1;
 		for (int i = 0; i < nsys; i++) if (sc_on[i]) { fprintf(out, "%s%s", first ? "" : " ", systems[i].dir); first = 0; }
@@ -2782,7 +2785,7 @@ static int sc_save(void)
 			e = strchr(p, '\n');
 			if (e) *e = 0;
 			p[strcspn(p, "\r")] = 0;
-			if (*p && strncmp(p, "key=", 4) && strncmp(p, "systems=", 8)) fprintf(out, "%s\n", p);
+			if (*p && strncmp(p, "key=", 4) && strncmp(p, "source=", 7) && strncmp(p, "systems=", 8)) fprintf(out, "%s\n", p);
 		}
 	if (fclose(out)) { remove(tmp); return -1; }
 	if (rename(tmp, SCRAPER_CFG)) { remove(tmp); return -1; }
@@ -2823,7 +2826,7 @@ static void sc_toggle(int ref)
 static void sc_start(void)
 {
 	if (spid) return;
-	if (!sc_key[0]) { show_notice("SteamGridDB key", "Enter your API key", "first. Get one in your", "steamgriddb.com profile"); return; }
+	if (!sc_src && !sc_key[0]) { show_notice("SteamGridDB key", "Enter your API key", "first. Get one in your", "steamgriddb.com profile"); return; }
 	wifi_status_read();
 	if (strcmp(wst, "connected")) { show_notice("No Wi-Fi connection", "Connect in Configuration", "> Connectivity, then", "try again"); return; }
 	if (sc_save()) { show_notice("Could not save", "the scraper settings", "Is the SD card", "mounted?"); return; }
@@ -2869,8 +2872,16 @@ static void sc_reap(void)
 	if (scr == S_CFGPAGE && ctx == CFG_SCRAPER) { int keep = sel; build(); sel = keep < nitems ? keep : 0; }
 }
 
+static void sc_source_cycle(void)
+{
+	if (spid) return;
+	sc_src = !sc_src;
+	if (sc_save()) show_notice("Could not save", "the scraper settings", "Is the SD card", "mounted?");
+}
+
 static void sc_cfg_ok(int ref)
 {
+	if (ref == 5) { sc_source_cycle(); return; }
 	if (ref == 0 && !spid) {                             /* API key: open the keyboard */
 		snprintf(kb_buf, sizeof(kb_buf), "%s", sc_key);
 		kb_r = 1; kb_c = 0; kb_shift = 0; kb_sym = 0; sc_kb = 1;
@@ -3329,8 +3340,8 @@ static void build(void)
 			add_item("Paired devices", "", 2);
 			add_item("Add device", "", 3);
 		} else if (ctx == CFG_SCRAPER) {             /* Scraper */
-			sc_value_key(buf, sizeof(buf));
-			add_item("SteamGridDB key", buf, 0);
+			add_item("Source", SC_SRC_NAME[sc_src], 5);
+			if (!sc_src) { sc_value_key(buf, sizeof(buf)); add_item("SteamGridDB key", buf, 0); }
 			sc_value_systems(buf, sizeof(buf));
 			add_item("Systems", buf, 1);
 			add_item(spid ? "Stop scraping" : "Start scraping", "", 2);
@@ -4354,7 +4365,7 @@ static void draw_frame(float dt, float t, Uint32 now, float fade)
 		}
 		if (scr == S_CFGPAGE && ctx == CFG_SCRAPER && nitems) {
 			int r = items[sel].ref;
-			h[n].glyph = "A"; h[n++].label = r == 0 ? "Edit" : r == 1 ? "Choose" : r == 2 ? (spid ? "Stop" : "Start") : "Select";
+			h[n].glyph = "A"; h[n++].label = r == 5 ? "Change" : r == 0 ? "Edit" : r == 1 ? "Choose" : r == 2 ? (spid ? "Stop" : "Start") : "Select";
 			h[n].glyph = "B"; h[n++].label = "Back";
 			draw_list(dt, now);
 			draw_footer(h, n);
@@ -4480,7 +4491,7 @@ static void handle_ok(int *quit)
 		if (ctx == 3 && nitems) { emu_open(items[sel].ref); break; }
 		if (ctx == 2 && nitems) { wifi_cfg_ok(items[sel].ref); break; }
 		if (ctx == CFG_BT && nitems) { bt_cfg_ok(items[sel].ref); break; }
-		if (ctx == CFG_SCRAPER && nitems) { sc_cfg_ok(items[sel].ref); break; }
+		if (ctx == CFG_SCRAPER && nitems) { int keep = sel; sc_cfg_ok(items[sel].ref); if (scr == S_CFGPAGE) { build(); sel = keep < nitems ? keep : 0; } break; }
 		if (ctx > 1 || !nitems) break;
 		if (ctx == 1) { custom_step(items[sel].ref, 1); build(); }
 		else if (items[sel].ref == 0) enter(S_TZ, 0);
@@ -4780,6 +4791,7 @@ int main(void)
 				else if (act == A_UP && nitems) sel = sel > 0 ? sel - 1 : nitems - 1;
 				else if (act == A_DOWN && nitems) sel = sel + 1 < nitems ? sel + 1 : 0;
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx <= 1) settings_adjust(act == A_RIGHT ? 1 : -1);
+				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx == CFG_SCRAPER && nitems && items[sel].ref == 5) { int keep = sel; sc_source_cycle(); build(); sel = keep < nitems ? keep : 0; }
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx == 3) emu_adjust(act == A_RIGHT ? 1 : -1);
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_COREOPTS) copt_adjust(act == A_RIGHT ? 1 : -1);
 				else if (act == A_X && scr == S_COREOPTS) copt_reset();

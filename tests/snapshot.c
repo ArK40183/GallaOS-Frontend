@@ -156,6 +156,8 @@ int main(int argc, char **argv)
 	snprintf(sc_cur, sizeof(sc_cur), "Super Mario 64"); build(); snap("scraper_running", 12); spid = 0;
 	snprintf(sc_state, sizeof(sc_state), "done"); sc_cur[0] = 0; sc_saved = 301; sc_missing = 39; build(); snap("scraper_done", 12);
 	sc_cfg_ok(0); snap("scraper_key_keyboard", 12); sc_kb = 0;
+	{ FILE *cf = fopen(SCRAPER_CFG, "w"); if (cf) { fprintf(cf, "source=libretro\nsystems=\n"); fclose(cf); } }
+	sp = 1; scr = S_CONFIG; enter(S_CFGPAGE, CFG_SCRAPER); snap("scraper_page_libretro", 12);
 	snprintf(bst, sizeof(bst), "off"); bcount = 0; nbdevs = 0;
 	snprintf(wst, sizeof(wst), "off"); wssid[0] = wip[0] = 0; nwnets = 0; sp = 0;
 	scr = S_MAIN; sp = 0; enter(S_TESTER, 0);
