@@ -1609,7 +1609,7 @@ static void logo_toggle(void)
 static void sort_step(int dir);
 
 /* Game shader: the name of a shader in ROMS:/galla/shader ("none" = off). The list is every shader found in the built-in
- * folder and in ROMS:/galla/shaders on the card, so dropping a .glsl or .glslp there adds it. galla-session loads it. */
+ * folder and in ROMS:/galla/shaders on the card, so dropping a .glsl there adds it. galla-session loads it. */
 #define SHADER_FILE      GALLA_DIR "/shader"
 #define SHADER_DIR_BUILT "/usr/share/galla/shaders"
 #define SHADER_DIR_USER  GALLA_DIR "/shaders"
@@ -1667,14 +1667,13 @@ static void shader_scan(void)
 		if (!dir) continue;
 		while ((de = readdir(dir)) && nshaders < MAXSHADER) {
 			size_t n = strlen(de->d_name);
-			if (n > 6 && !strcasecmp(de->d_name + n - 6, ".glslp")) n -= 6;
-			else if (n > 5 && !strcasecmp(de->d_name + n - 5, ".glsl")) n -= 5;
+			if (n > 5 && !strcasecmp(de->d_name + n - 5, ".glsl")) n -= 5;
 			else continue;
 			if (n >= sizeof(id)) continue;
 			memcpy(id, de->d_name, n); id[n] = 0;
 			if (!shader_id_ok(id)) continue;
 			for (i = 0; i < nshaders; i++) if (!strcmp(shaders[i].id, id)) break;
-			if (i < nshaders) continue;                /* .glsl and .glslp of one shader, or card copy of a built-in */
+			if (i < nshaders) continue;                /* card copy of a built-in */
 			snprintf(shaders[nshaders].id, sizeof(shaders[0].id), "%s", id);
 			nshaders++;
 		}
