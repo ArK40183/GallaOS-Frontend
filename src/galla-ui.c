@@ -3371,11 +3371,6 @@ static void build(void)
 		add_item("Input & audio ref", "RG OS", 0);
 		add_item("Kernel port", "beebono", 0);
 		add_item("Emulation", "RetroArch", 0);
-		add_item("GB / GBC", "Gambatte", 0);
-		add_item("GBA", "mGBA", 0);
-		add_item("Sega", "Genesis Plus GX", 0);
-		add_item("NGP / NGPC", "Beetle NGP", 0);
-		add_item("WonderSwan", "Beetle WonderSwan", 0);
 		add_item("Graphics", "SDL2, Mesa", 0);
 		add_item("Built with", "Buildroot", 0);
 		add_item("Pixel font", "Galla 5x7", 0);
