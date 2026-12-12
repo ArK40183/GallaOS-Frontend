@@ -68,6 +68,10 @@
 #endif
 #define WIFI_REQ    "/run/galla/wifi-req"        /* SSID + password handed to `galla-wifi connect` (0600, deleted by it) */
 #define WIFI_SCAN   "/run/galla/wifi-scan"
+#ifndef SSH_BIN
+#define SSH_BIN     "/usr/bin/galla-ssh"         /* Connectivity > SSH: server on/off and root password (see that script) */
+#endif
+#define SSH_REQ     "/run/galla/ssh-req"         /* new root password handed to `galla-ssh setpass` (0600, deleted by it) */
 #ifndef BT_BIN
 #define BT_BIN      "/usr/bin/galla-bluetooth"   /* Configuration > Bluetooth: on/off, scan, pair, connect (see that script) */
 #endif
@@ -2744,6 +2748,49 @@ static void wifi_connect(const char *ssid, const char *pass)
 	wifi_spawn(WK_CONNECT, "connect");
 }
 
+/* ------------------------------------------------------------ SSH (Connectivity > SSH) */
+/* galla-ssh is quick (no network round trip, just starting Dropbear or hashing a password), so these run inline. */
+static char sshst[8] = "off", sship[24];              /* galla-ssh status: on|off, the Wi-Fi address */
+static int sshpass;                                    /* a password has been set */
+
+static void ssh_status_read(void)
+{
+	char ln[96];
+	FILE *f = popen(SSH_BIN " status", "r");
+	snprintf(sshst, sizeof(sshst), "off");
+	sship[0] = 0;
+	sshpass = 0;
+	if (f) {
+		if (fgets(ln, sizeof(ln), f)) {
+			char *a = strtok(ln, "\t\n"), *b = a ? strtok(NULL, "\t\n") : NULL, *c = b ? strtok(NULL, "\t\n") : NULL;
+			if (a) snprintf(sshst, sizeof(sshst), "%s", a);
+			if (b) sshpass = b[0] == '1';
+			if (c) snprintf(sship, sizeof(sship), "%s", c);
+		}
+		pclose(f);
+	}
+}
+
+static int ssh_run(const char *cmd)
+{
+	char c[96];
+	int r;
+	snprintf(c, sizeof(c), SSH_BIN " %s >/dev/null 2>&1", cmd);
+	r = system(c);
+	return WIFEXITED(r) ? WEXITSTATUS(r) : 255;
+}
+
+static void ssh_toggle(void)
+{
+	int st;
+	if (!strcmp(sshst, "on")) { ssh_run("off"); ssh_status_read(); return; }
+	if (!sshpass) { show_notice("SSH", "Set a password first", "(Set SSH password)", "then turn SSH on"); return; }
+	st = ssh_run("on");
+	ssh_status_read();
+	if (st == 2) show_notice("SSH", "Set a password first", "", "");
+	else if (st) show_notice("SSH", "Could not start SSH", "Is the SD card mounted", "and Dropbear installed?");
+}
+
 /* ------------------------------------------------------------ Bluetooth (Configuration > Bluetooth) */
 
 typedef struct { char mac[18]; int paired, conn; char name[48]; } BDev;
@@ -2879,7 +2926,7 @@ static void wifi_reap(void)
 	} else if (wkind == WK_ON && st) {
 		show_notice("Wi-Fi", "No Wi-Fi chip found", "or its driver did not", "load");
 	}
-	if (scr == S_CFGPAGE && ctx == 2) { int keep = sel; wifi_status_read(); build(); sel = keep < nitems ? keep : 0; }
+	if (scr == S_CFGPAGE && ctx == 2) { int keep = sel; wifi_status_read(); ssh_status_read(); build(); sel = keep < nitems ? keep : 0; }
 }
 
 static void coreinst_ok(int i)
@@ -3581,6 +3628,12 @@ static void build(void)
 			if (conn && wip[0]) add_item("IP address", wip, 4);
 			add_item("Join network", "", 2);
 			add_item("Forget network", "", 3);
+			add_item("SSH", !strcmp(sshst, "on") ? "On" : "Off", 5);
+			if (!strcmp(sshst, "on")) {
+				if (conn && sship[0]) { snprintf(buf, sizeof(buf), "root@%s", sship); add_item("SSH login", buf, 8); }
+				else add_item("SSH login", "Needs Wi-Fi", 8);
+			}
+			add_item("SSH password", sshpass ? "Change" : "Not set", 6);
 		} else if (ctx == CFG_BT) {                  /* Bluetooth */
 			int on = !strcmp(bst, "on");
 			add_item("Bluetooth", !strcmp(bst, "nodev") ? "No adapter found" : on ? "On" : "Off", 0);
@@ -3667,6 +3720,7 @@ static void enter(int s, int c)
 	scr = s; ctx = c; sel = 0; scroll_pos = 0;
 	if (s == S_FAVS) fav_page = 0;
 	if (s == S_BROWSE) scan_roms();                   /* the Games menu: pick up new ROMs each time it opens */
+	if (s == S_CFGPAGE && c == 2) { ssh_status_read(); build(); }   /* Connectivity: SSH state is not polled until the page is open */
 	if (s == S_CFGPAGE && c == CFG_SCRAPER) {         /* Scraper: re-read the key, systems and last result */
 		sc_load();
 		sc_status_read();
@@ -4411,6 +4465,30 @@ static void wifi_pick(int i)
 	osk_open(&(OskCfg){ .title = "Wi-Fi password", .hint = pw_ssid, .maxlen = 63, .minlen = 8, .flags = OSK_PASSWORD, .done = wifi_pw_done });
 }
 
+static void ssh_pw_done(const char *text, void *ud)
+{
+	int fd, st;
+	(void)ud;
+	mkdir("/run/galla", 0755);
+	unlink(SSH_REQ);
+	fd = open(SSH_REQ, O_WRONLY | O_CREAT | O_EXCL, 0600);
+	if (fd < 0) { show_notice("SSH", "Could not write the", "password request", ""); return; }
+	if (write(fd, text, strlen(text)) < 0 || write(fd, "\n", 1) < 0) { /* short write: the helper will reject it */ }
+	close(fd);
+	st = ssh_run("setpass");
+	unlink(SSH_REQ);
+	if (!st) show_notice("SSH", "Password set for", "user root", sship[0] && !strcmp(sshst, "on") ? "" : "Turn SSH on to log in");
+	else if (st == 2) show_notice("SSH", "Password must be", "8 to 63 characters", "");
+	else if (st == 3) show_notice("SSH", "Could not hash the", "password", "");
+	else show_notice("SSH", "Could not save the", "password. Is the", "SD card mounted?");
+	ssh_status_read();
+}
+
+static void ssh_set_password(void)
+{
+	osk_open(&(OskCfg){ .title = "SSH password", .hint = "Login password for root", .maxlen = 63, .minlen = 8, .flags = OSK_PASSWORD, .done = ssh_pw_done });
+}
+
 static void wifi_cfg_ok(int ref)
 {
 	int on = strcmp(wst, "off") && strcmp(wst, "nodev");
@@ -4421,6 +4499,9 @@ static void wifi_cfg_ok(int ref)
 		enter(S_WIFI, 0);
 		wifi_spawn(WK_SCAN, "scan");
 	} else if (ref == 3) wifi_spawn(WK_FORGET, "forget");
+	else if (ref == 5) ssh_toggle();
+	else if (ref == 6) ssh_set_password();
+	else if (ref == 8) show_notice("SSH", "Log in as root on", "port 22 with the", "password you set");
 }
 
 static void bt_cfg_ok(int ref)
@@ -5400,12 +5481,13 @@ int main(void)
 			if (strcmp(o, n2) || !nitems) { int keep = sel; build(); sel = keep < nitems ? keep : 0; }
 		}
 		if (scr == S_CFGPAGE && ctx == 2 && !wpid && now >= wst_next) {   /* keep the Wi-Fi status current */
-			char o[sizeof(wst) + sizeof(wssid) + sizeof(wip)];
-			snprintf(o, sizeof(o), "%s|%s|%s", wst, wssid, wip);
+			char o[sizeof(wst) + sizeof(wssid) + sizeof(wip) + sizeof(sshst) + sizeof(sship) + 8];
+			snprintf(o, sizeof(o), "%s|%s|%s|%s|%s|%d", wst, wssid, wip, sshst, sship, sshpass);
 			wifi_status_read();
+			ssh_status_read();
 			wst_next = now + 2000;
 			char n2[sizeof(o)];
-			snprintf(n2, sizeof(n2), "%s|%s|%s", wst, wssid, wip);
+			snprintf(n2, sizeof(n2), "%s|%s|%s|%s|%s|%d", wst, wssid, wip, sshst, sship, sshpass);
 			if (strcmp(o, n2) || !nitems) { int keep = sel; build(); sel = keep < nitems ? keep : 0; }
 		}
 

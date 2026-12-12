@@ -2,6 +2,7 @@
  *   ./run.sh <outdir>
  * The launcher source is #included so the harness can poke its state directly. */
 #define main galla_main
+#define SSH_BIN "/tmp/galla-test-ssh"   /* stub below: the real helper only exists on the device */
 #include "../src/galla-ui.c"
 #undef main
 #include <sys/stat.h>
@@ -167,7 +168,12 @@ int main(int argc, char **argv)
 	custom_step(7, 1); custom_step(8, 1); custom_step(8, 1); remove(BOOTANIM_FILE); remove(POWERANIM_FILE); boot_anim_on = power_anim_on = 1;
 	scr = S_CONFIG; sp = 0; sel = 0;
 	snprintf(wst, sizeof(wst), "connected"); snprintf(wssid, sizeof(wssid), "HomeNet"); snprintf(wip, sizeof(wip), "192.168.1.42");
+	{ FILE *f = fopen("/tmp/galla-test-ssh", "w"); if (f) { fputs("#!/bin/sh\n[ \"$1\" = status ] && printf 'off\\t0\\t\\n'\nexit 0\n", f); fclose(f); chmod("/tmp/galla-test-ssh", 0755); } }
 	scr = S_CONFIG; sp = 1; enter(S_CFGPAGE, 2); snap("wifi_page", 12);
+	/* SSH rows: no password yet, then on with a password and the Wi-Fi address */
+	ssh_toggle(); snap("ssh_needs_password", 4); notice[0][0] = 0;
+	snprintf(sshst, sizeof(sshst), "on"); snprintf(sship, sizeof(sship), "192.168.1.42"); sshpass = 1; build(); snap("ssh_on", 12);
+	sshpass = 0; snprintf(sshst, sizeof(sshst), "off"); sship[0] = 0; build();
 	nwnets = 3;
 	snprintf(wnets[0].ssid, sizeof(wnets[0].ssid), "HomeNet");   wnets[0].sig = -45; wnets[0].secure = 1;
 	snprintf(wnets[1].ssid, sizeof(wnets[1].ssid), "CoffeeShop"); wnets[1].sig = -70; wnets[1].secure = 0;
