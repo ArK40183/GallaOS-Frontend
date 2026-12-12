@@ -955,6 +955,8 @@ static void input_map_save(void)
 }
 
 /* one raw key press while the mapper is up: take it for the button being asked for, or say why not */
+static void actq_clear(void);
+
 static void mapper_press(int code)
 {
 	/* 764-767 are our synthetic ABS_HAT directions; all other mapped inputs
@@ -4570,6 +4572,133 @@ static int art_valid(void)
 	return 1;
 }
 
+/* ------------------------------------------------- power-off animation
+ * Shutdown does not cut straight to /sbin/poweroff: it plays a short "old TV switching off" sequence first,
+ * drawn in the current colour scheme.
+ *    0 - 800 ms   a "Powering off" panel with a progress bar over the dimmed, still-moving menu
+ *  900 - 1050     the panel closes
+ * 1100 - 1500     the picture collapses into a bright horizontal line
+ * 1500 - 1800     the line shrinks to a dot
+ * 1800 - 2400     the dot sparks, glows and fades out
+ * 2400            black; power_draw() reports done and the main loop issues poweroff
+ * Buttons are ignored while it plays. Reboot keeps its plain path. */
+#define PW_BAR_END    800
+#define PW_CLOSE_AT   900
+#define PW_CLOSE_END  1050
+#define PW_LINE_AT    1100
+#define PW_DOT_AT     1500
+#define PW_GLOW_AT    1800
+#define PW_END        2400
+
+static int pw_on, pw_issued;
+static Uint32 pw_t0;
+static SDL_Texture *pw_tex;                    /* the dimmed menu, frozen the moment it starts to collapse */
+
+#ifndef CANVAS_SYNC
+#define CANVAS_SYNC() ((void)0)                /* the test stand-in has to copy its frame into canvas first */
+#endif
+#ifndef SDL_BLENDMODE_NONE
+#define SDL_BLENDMODE_NONE 0
+#endif
+
+static float pw_p(int ms, int a, int b) { return clampf((float)(ms - a) / (float)(b - a), 0.f, 1.f); }
+
+static void power_begin(Uint32 now)
+{
+	confirm = 0;
+	pw_on = 1; pw_issued = 0; pw_t0 = now;
+	if (pw_tex) { SDL_DestroyTexture(pw_tex); pw_tex = NULL; }
+}
+
+static void pw_panel(int ms)
+{
+	const int dw = 150, dh = 52;
+	float open = pw_p(ms, 0, 140) * (1.f - pw_p(ms, PW_CLOSE_AT, PW_CLOSE_END));
+	int h = (int)(dh * (1.f - (1.f - open) * (1.f - open)) + .5f);
+	int x = (LW - dw) / 2, fy = (LH - dh) / 2 - 6;         /* top of the fully open panel */
+	int y = fy + (dh - h) / 2;                              /* it opens and closes around its middle */
+	float bar = pw_p(ms, 0, PW_BAR_END);
+	int bw = dw - 20, done;
+	SDL_Rect clip = { x + 1, y + 1, dw - 2, h - 2 };
+	if (h < 4) return;
+	pshadow(x, y, dw, h, 160);
+	pbox(x, y, dw, h, K_REDD, K_WHITE);
+	SDL_RenderSetClipRect(ren, &clip);                      /* contents are revealed and hidden with the panel */
+	rect(x + 3, fy + 3, dw - 6, 1, K_REDM);
+	draw_icon(ICON_POWER, x + 10, fy + 9, 1, 0);
+	text("Powering off", 1, K_WHITE, x + 34, fy + 10, T_L | T_BOLD, 255);
+	text(bar < 1.f ? "Saving changes" : "Goodbye", 1, K_DIM, x + 34, fy + 23, T_L, 255);
+	bar = bar * bar * (3.f - 2.f * bar);                    /* ease in and out */
+	done = (int)(bw * bar + .5f);
+	rect(x + 9, fy + 37, bw + 2, 8, K_BLACK);
+	rect(x + 10, fy + 38, bw, 6, K_PANEL);
+	rect(x + 10, fy + 38, done, 6, K_RED);
+	rect(x + 10, fy + 38, done, 1, K_REDL);
+	if (done > 1 && done < bw) rect(x + 10 + done - 2, fy + 38, 2, 6, K_WHITE);   /* bright leading edge */
+	SDL_RenderSetClipRect(ren, NULL);
+}
+
+/* Draws one frame of the sequence. Returns 1 once the screen is black for good. */
+static int power_draw(float dt, float t, Uint32 now)
+{
+	int ms = (int)(now - pw_t0), cx = LW / 2, cy = LH / 2;
+	int dim = (int)(150 * pw_p(ms, 0, 220));
+	if (ms < PW_LINE_AT) {
+		draw_frame(dt, t, now, 0.f);
+		rect_a(0, 0, LW, LH, K_BLACK, dim);
+		pw_panel(ms);
+		return 0;
+	}
+	if (!pw_tex) {                                 /* freeze the dimmed menu once, then scale that picture */
+		draw_frame(dt, t, now, 0.f);
+		rect_a(0, 0, LW, LH, K_BLACK, 150);
+		CANVAS_SYNC();
+		pw_tex = SDL_CreateTextureFromSurface(ren, canvas);
+		if (pw_tex) SDL_SetTextureBlendMode(pw_tex, SDL_BLENDMODE_NONE);
+		SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+		SDL_RenderClear(ren);
+	}
+	if (ms < PW_DOT_AT) {                          /* picture -> line */
+		float e = pw_p(ms, PW_LINE_AT, PW_DOT_AT);
+		float k = e * e * e;
+		int h = (int)(LH * (1.f - k) + .5f), y;
+		if (h < 2) h = 2;
+		y = cy - h / 2;
+		if (pw_tex) {
+			SDL_Rect d = { 0, y, LW, h };
+			SDL_RenderCopy(ren, pw_tex, NULL, &d);
+		}
+		rect_a(0, y, LW, h, K_WHITE, (int)(255 * k * k));            /* the picture blooms to white */
+		if (e > .45f) {                                              /* glow bleeding off the line */
+			int g = (int)(70 * pw_p(ms, PW_LINE_AT + 180, PW_DOT_AT));
+			rect_a(0, y - 3, LW, h + 6, K_REDL, g);
+			rect_a(0, y - 7, LW, h + 14, K_RED, g / 2);
+		}
+		return 0;
+	}
+	if (ms < PW_GLOW_AT) {                         /* line -> dot */
+		float e = pw_p(ms, PW_DOT_AT, PW_GLOW_AT);
+		float k = e * e * (3.f - 2.f * e);
+		int w = (int)(LW * (1.f - k) + .5f), th = 2 + (int)(2.f * k + .5f);
+		if (w < 4) w = 4;
+		rect_a(cx - w / 2 - 6, cy - th / 2 - 4, w + 12, th + 8, K_RED, 70);
+		rect_a(cx - w / 2 - 3, cy - th / 2 - 2, w + 6, th + 4, K_REDL, 120);
+		rect(cx - w / 2, cy - th / 2, w, th, K_WHITE);
+		return 0;
+	}
+	if (ms < PW_END) {                             /* the dot sparks and dies */
+		float e = pw_p(ms, PW_GLOW_AT, PW_END), f = (1.f - e) * (1.f - e);
+		int a = (int)(255 * f), r = 3 + (int)(26 * (1.f - f)), core = e < .35f ? 4 : e < .7f ? 2 : 0;
+		rect_a(cx - r, cy - 1, r * 2, 2, K_REDL, (int)(200 * f));    /* horizontal flare */
+		rect_a(cx - 1, cy - r / 2, 2, r, K_REDL, (int)(160 * f));     /* vertical flare, shorter */
+		rect_a(cx - 6, cy - 6, 12, 12, K_RED, (int)(90 * f));         /* halo */
+		if (core) rect_a(cx - core / 2, cy - core / 2, core, core, K_WHITE, a);
+		else rect_a(cx - 1, cy - 1, 2, 2, K_REDL, a);
+		return 0;
+	}
+	return 1;
+}
+
 static void present_fb(void)
 {
 	const int S = UI_SCALE;
@@ -4733,10 +4862,12 @@ int main(void)
 			if (asleep) {
 				if (last_input != slept_mark) { screen_wake(); rep_dir = A_NONE; actq_clear(); }   /* the waking press is swallowed */
 				act = A_NONE; rp = -1;
-			} else if (timeout_get() && !mapping && scr != S_TESTER && now - last_input >= (Uint32)timeout_get() * 1000u) {
+			} else if (timeout_get() && !mapping && !pw_on && scr != S_TESTER && now - last_input >= (Uint32)timeout_get() * 1000u) {
 				screen_sleep(last_input);
 			}
-			if (mapping) {
+			if (pw_on) {
+				/* powering off: buttons are ignored */
+			} else if (mapping) {
 				/* mapper owns the input until every button is set */
 			} else if (update_dialog) {
 				if (update_dialog == 2) {
@@ -4753,7 +4884,7 @@ int main(void)
 			} else if (wpid) {
 				/* a Wi-Fi job is running: ignore buttons until it finishes */
 			} else if (confirm) {
-				if (act == A_OK) { do_power(confirm); confirm = 0; }
+				if (act == A_OK) { if (confirm == 2) power_begin(now); else do_power(confirm); confirm = 0; }
 				else if (act == A_BACK) confirm = 0;
 			} else if (osk_active()) {
 				osk_input(act, rp);
@@ -4860,7 +4991,9 @@ int main(void)
 		}
 		SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
 		SDL_RenderClear(ren);
-		draw_frame(dt, t, now, fade);
+		if (pw_on) {
+			if (power_draw(dt, t, now) && !pw_issued) { pw_issued = 1; do_power(2); }
+		} else draw_frame(dt, t, now, fade);
 		present();
 		/* cap at ~60fps; only the SDL fallback with real vsync paces itself */
 		if (!have_vsync) {
