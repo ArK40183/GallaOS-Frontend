@@ -24,6 +24,7 @@
 #include <linux/fb.h>
 #include <linux/input.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3879,20 +3880,20 @@ static char cover_key[PL];
 
 /* Cover candidates, first hit wins: ROMS:/artwork/<same path as the ROM>.<png|jpg|jpeg>, then the older
  * flat ROMS:/galla/covers/<rom file name without extension>. */
-static int cover_path(const Game *g, int n, char *out, size_t sz)
+static int cover_path(const char *gpath, const char *gstem, int n, char *out, size_t sz)
 {
 	static const char *exts[] = { "png", "jpg", "jpeg" };
 	const int ne = 3;
 	if (n < ne) {
 		size_t tl = strlen(ROMS_TOP);
 		char rel[PATH_MAX];
-		if (strncmp(g->path, ROMS_TOP "/", tl + 1)) return 0;     /* not under roms/: only the flat folder applies */
-		snprintf(rel, sizeof(rel), "%s", g->path + tl);          /* "/gb/gigidy/mario.gb", extension kept */
+		if (strncmp(gpath, ROMS_TOP "/", tl + 1)) return 0;     /* not under roms/: only the flat folder applies */
+		snprintf(rel, sizeof(rel), "%s", gpath + tl);          /* "/gb/gigidy/mario.gb", extension kept */
 		snprintf(out, sz, ART_DIR "%s.%s", rel, exts[n]);
 		return 1;
 	}
 	if (n < 2 * ne) {
-		snprintf(out, sz, COVER_DIR "/%s.%s", g->stem, exts[n - ne]);
+		snprintf(out, sz, COVER_DIR "/%s.%s", gstem, exts[n - ne]);
 		return 1;
 	}
 	return -1;
@@ -3943,17 +3944,26 @@ static SDL_Surface *area_resize(SDL_Surface *src, int tw, int th)
 	return dst;
 }
 
-static void load_cover(const Game *g)
+/* ---- cover loading
+ * Decoding a cover (PNG/JPEG off the SD card, then the float area-average shrink) takes tens to hundreds of ms on this
+ * CPU. Done inline in the draw path it froze the whole UI for a moment each time the cursor landed on a game with
+ * artwork. So the heavy part (cover_decode: file -> small pixel surfaces, no GPU/renderer calls) runs on a worker
+ * thread, and only the cheap part (cover_commit: turning those surfaces into textures) runs on the main thread.
+ * Landing on a game waits a few ms first (CoverDebounce) so scrolling quickly past many games decodes none of them,
+ * and a newer request replaces one that has not started yet; a result for a game the cursor already left is dropped. */
+typedef struct {
+	SDL_Surface *small;      /* the cover shrunk into the COVER x COVER slot (Pixelated style, and the base of both) */
+	SDL_Surface *full;       /* Full resolution style: the COVER*UI_SCALE square, panel colour around it (else NULL) */
+	int tw, th;
+} CoverImg;
+
+/* file(s) -> surfaces. Safe on any thread: touches no renderer and reads only constants. */
+static void cover_decode(const char *gpath, const char *gstem, int want_full, CoverImg *out)
 {
-	if (!art_reload && !strcmp(cover_key, g->path)) return;
-	art_reload = 0;
-	snprintf(cover_key, sizeof(cover_key), "%s", g->path);
-	if (cover_tex) { SDL_DestroyTexture(cover_tex); cover_tex = NULL; }
-	if (art_surf) { SDL_FreeSurface(art_surf); art_surf = NULL; }
-	if (art_tex) { SDL_DestroyTexture(art_tex); art_tex = NULL; }
-	for (int i = 0; !cover_tex; i++) {
+	memset(out, 0, sizeof(*out));
+	for (int i = 0; !out->small; i++) {
 		char p[PATH_MAX + 64];
-		int r = cover_path(g, i, p, sizeof(p));
+		int r = cover_path(gpath, gstem, i, p, sizeof(p));
 		if (r < 0) break;
 		if (!r) continue;
 		if (access(p, R_OK)) continue;
@@ -3966,8 +3976,7 @@ static void load_cover(const Game *g)
 			SDL_FreeSurface(raw);
 			if (!src) continue;
 		}
-		/* shrink to the cover slot once, here, so the screen only ever shows
-		 * hard pixels of the logical canvas */
+		/* shrink to the cover slot once, here, so the screen only ever shows hard pixels of the logical canvas */
 		float c = fminf(COVER / (float)src->w, COVER / (float)src->h);
 		int tw = clampi((int)(src->w * c), 1, COVER), th = clampi((int)(src->h * c), 1, COVER);
 		if (c < 1.f) dst = area_resize(src, tw, th);
@@ -3975,12 +3984,8 @@ static void load_cover(const Game *g)
 			dst = SDL_CreateRGBSurfaceWithFormat(0, tw, th, 32, SDL_PIXELFORMAT_RGBA32);
 			if (dst) SDL_SoftStretch(src, NULL, dst, NULL);
 		}
-		if (dst) {
-			cover_tex = SDL_CreateTextureFromSurface(ren, dst);
-			cover_w = tw; cover_h = th;
-			SDL_FreeSurface(dst);
-		}
-		if (art_full && cover_tex) {
+		if (dst) { out->small = dst; out->tw = tw; out->th = th; }
+		if (want_full && out->small) {
 			/* full-resolution copy: fitted into a COVER*UI_SCALE square (panel colour around it), smooth-scaled once */
 			int box = COVER * UI_SCALE;
 			float c2 = fminf(box / (float)src->w, box / (float)src->h);
@@ -3997,13 +4002,151 @@ static void load_cover(const Game *g)
 				SDL_FillRect(sq, NULL, SDL_MapRGB(sq->format, K_PANEL.r, K_PANEL.g, K_PANEL.b));
 				SDL_SetSurfaceBlendMode(scl, SDL_BLENDMODE_BLEND);
 				SDL_BlitSurface(scl, NULL, sq, &at);
-				art_surf = sq; sq = NULL;
-				if (pres_ren) art_tex = SDL_CreateTextureFromSurface(pres_ren, art_surf);
+				out->full = sq; sq = NULL;
 			}
 			if (scl) SDL_FreeSurface(scl);
 			if (sq) SDL_FreeSurface(sq);
 		}
 		SDL_FreeSurface(src);
+	}
+}
+
+/* main thread only: surfaces -> textures (takes ownership of img's surfaces) */
+static void cover_commit(CoverImg *img)
+{
+	if (img->small) {
+		cover_tex = SDL_CreateTextureFromSurface(ren, img->small);
+		cover_w = img->tw; cover_h = img->th;
+		SDL_FreeSurface(img->small);
+	}
+	if (img->full) {
+		if (cover_tex) {
+			art_surf = img->full;
+			if (pres_ren) art_tex = SDL_CreateTextureFromSurface(pres_ren, art_surf);
+		} else SDL_FreeSurface(img->full);
+	}
+	memset(img, 0, sizeof(*img));
+}
+
+static void cover_free(CoverImg *img)
+{
+	if (img->small) SDL_FreeSurface(img->small);
+	if (img->full) SDL_FreeSurface(img->full);
+	memset(img, 0, sizeof(*img));
+}
+
+/* the worker thread: one request slot (the newest wins) and one result slot, both guarded by cv_mu */
+#define COVER_DEBOUNCE_MS 70
+static int cover_async = 1;                        /* 0 = decode inline (the snapshot tests want the cover in the same frame) */
+static pthread_mutex_t cv_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv_cond = PTHREAD_COND_INITIALIZER;
+static pthread_t cv_thr;
+static int cv_started, cv_has_req, cv_res_ready;
+static char cv_req_path[PL], cv_req_stem[PL];
+static int cv_req_full;
+static unsigned cv_req_gen, cv_res_gen;            /* which request a result belongs to */
+static CoverImg cv_res;
+static unsigned cv_gen;                            /* main thread: generation of the cover currently wanted */
+static int cover_loading;                          /* a decode for the highlighted game is pending or running */
+static int cover_posted;                           /* ... and its request has been handed to the worker */
+static Uint32 cover_since;                         /* when the highlighted game last changed (debounce) */
+static char cv_want_path[PL], cv_want_stem[PL];    /* what the highlighted game's request will be */
+
+static void *cover_worker(void *arg)
+{
+	(void)arg;
+	for (;;) {
+		char path[PL], stem[PL];
+		int full;
+		unsigned gen;
+		CoverImg img;
+		pthread_mutex_lock(&cv_mu);
+		while (!cv_has_req) pthread_cond_wait(&cv_cond, &cv_mu);
+		snprintf(path, sizeof(path), "%s", cv_req_path);
+		snprintf(stem, sizeof(stem), "%s", cv_req_stem);
+		full = cv_req_full; gen = cv_req_gen;
+		cv_has_req = 0;
+		pthread_mutex_unlock(&cv_mu);
+		cover_decode(path, stem, full, &img);
+		pthread_mutex_lock(&cv_mu);
+		if (cv_res_ready) cover_free(&cv_res);       /* an older result nobody collected */
+		cv_res = img; cv_res_gen = gen; cv_res_ready = 1;
+		pthread_mutex_unlock(&cv_mu);
+	}
+	return NULL;
+}
+
+/* main thread, every frame: collect a finished decode, if it is still the one wanted */
+static void cover_poll(void)
+{
+	CoverImg img = { 0 };
+	int take = 0;
+	pthread_mutex_lock(&cv_mu);
+	if (cv_res_ready) {
+		if (cv_res_gen == cv_gen && cover_loading) { img = cv_res; memset(&cv_res, 0, sizeof(cv_res)); take = 1; }
+		else cover_free(&cv_res);                    /* the cursor moved on while it decoded */
+		cv_res_ready = 0;
+	}
+	pthread_mutex_unlock(&cv_mu);
+	if (take) { cover_commit(&img); cover_loading = 0; }
+}
+
+static int cover_exists(const char *gpath, const char *gstem)
+{
+	char p[PATH_MAX + 64];
+	for (int i = 0; ; i++) {
+		int r = cover_path(gpath, gstem, i, p, sizeof(p));
+		if (r < 0) return 0;
+		if (r && !access(p, R_OK)) return 1;
+	}
+}
+
+static void load_cover(const Game *g)
+{
+	Uint32 now = SDL_GetTicks();
+	if (art_reload || strcmp(cover_key, g->path)) {   /* a different game (or the artwork style changed): start over */
+		int reload = art_reload;
+		art_reload = 0;
+		snprintf(cover_key, sizeof(cover_key), "%s", g->path);
+		if (cover_tex) { SDL_DestroyTexture(cover_tex); cover_tex = NULL; }
+		if (art_surf) { SDL_FreeSurface(art_surf); art_surf = NULL; }
+		if (art_tex) { SDL_DestroyTexture(art_tex); art_tex = NULL; }
+		cv_gen++;
+		cover_posted = 0;
+		cover_loading = 0;
+		snprintf(cv_want_path, sizeof(cv_want_path), "%s", g->path);
+		snprintf(cv_want_stem, sizeof(cv_want_stem), "%s", g->stem);
+		if (!cover_async) {
+			CoverImg img;
+			cover_decode(g->path, g->stem, art_full, &img);
+			cover_commit(&img);
+			return;
+		}
+		if (!cover_exists(g->path, g->stem)) return;   /* no artwork: nothing to wait for, the card shows straight away */
+		cover_loading = 1;
+		cover_since = reload ? now - COVER_DEBOUNCE_MS : now;
+	}
+	if (!cover_async) return;
+	cover_poll();
+	if (cover_loading && !cover_posted && now - cover_since >= COVER_DEBOUNCE_MS) {
+		if (!cv_started) {
+			if (pthread_create(&cv_thr, NULL, cover_worker, NULL)) {   /* no thread: do it here, as before */
+				CoverImg img;
+				cover_decode(cv_want_path, cv_want_stem, art_full, &img);
+				cover_commit(&img);
+				cover_loading = 0;
+				return;
+			}
+			pthread_detach(cv_thr);
+			cv_started = 1;
+		}
+		pthread_mutex_lock(&cv_mu);
+		snprintf(cv_req_path, sizeof(cv_req_path), "%s", cv_want_path);
+		snprintf(cv_req_stem, sizeof(cv_req_stem), "%s", cv_want_stem);
+		cv_req_full = art_full; cv_req_gen = cv_gen; cv_has_req = 1;
+		pthread_cond_signal(&cv_cond);
+		pthread_mutex_unlock(&cv_mu);
+		cover_posted = 1;
 	}
 }
 
@@ -4022,6 +4165,8 @@ static void draw_preview(const Game *g)
 		SDL_Rect dst = { px + 4 + (COVER - cover_w) / 2, py + 4 + (COVER - cover_h) / 2, cover_w, cover_h };
 		SDL_SetTextureColorMod(cover_tex, 255, 255, 255);
 		SDL_RenderCopy(ren, cover_tex, NULL, &dst);
+	} else if (cover_loading) {
+		rect(px + 4, py + 4, COVER, COVER, K_REDM);        /* the cover is being read: an empty slot, not the initials card that would flash */
 	} else {
 		char ini[4];
 		int n = 0, start = 1;
