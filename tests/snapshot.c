@@ -136,7 +136,13 @@ int main(int argc, char **argv)
 	snprintf(wnets[1].ssid, sizeof(wnets[1].ssid), "CoffeeShop"); wnets[1].sig = -70; wnets[1].secure = 0;
 	snprintf(wnets[2].ssid, sizeof(wnets[2].ssid), "Neighbour 5G"); wnets[2].sig = -82; wnets[2].secure = 1;
 	enter(S_WIFI, 0); snap("wifi_list", 12);
-	wifi_pick(0); snprintf(kb_buf, sizeof(kb_buf), "hunter2!"); snap("wifi_password", 12); pw_kb = 0;
+	/* OSK: masked password, revealed, too short, both symbol pages */
+	wifi_pick(0); osk_insert_text("hunter2!"); snap("wifi_password_typing", 2); snap("wifi_password", 16);
+	osk_input(A_NONE, kmap[M_R2]); snap("wifi_password_shown", 4);
+	osk_close(); wifi_pick(0); osk_insert_text("abc"); osk.r = 4; osk.c = OSK_DONE; osk_input(A_OK, -1); snap("wifi_password_short", 4);
+	osk_input(A_NONE, kmap[M_Y]); snap("osk_symbols", 12);
+	osk_input(A_NONE, BTN_SEL_CODE); snap("osk_symbols2", 4);
+	osk_close();
 	wpid = 1; wkind = WK_SCAN; snap("wifi_busy", 12); wpid = 0;
 	snprintf(bst, sizeof(bst), "on"); bcount = 1; snprintf(bname, sizeof(bname), "Xbox Controller");
 	scr = S_CONFIG; sp = 1; enter(S_CFGPAGE, CFG_BT); snap("bluetooth_page", 12);
@@ -155,7 +161,9 @@ int main(int argc, char **argv)
 	spid = 1; snprintf(sc_state, sizeof(sc_state), "running"); sc_done = 12; sc_total = 340; sc_saved = 9; sc_missing = 3;
 	snprintf(sc_cur, sizeof(sc_cur), "Super Mario 64"); build(); snap("scraper_running", 12); spid = 0;
 	snprintf(sc_state, sizeof(sc_state), "done"); sc_cur[0] = 0; sc_saved = 301; sc_missing = 39; build(); snap("scraper_done", 12);
-	sc_cfg_ok(0); snap("scraper_key_keyboard", 12); sc_kb = 0;
+	sc_cfg_ok(0); snap("scraper_key_keyboard", 12);
+	osk_insert_text("0123456789abcdef0123456789abcdef"); for (int i = 0; i < 6; i++) osk_input(A_NONE, kmap[M_L]); snap("scraper_key_long", 12);
+	osk_close();
 	{ FILE *cf = fopen(SCRAPER_CFG, "w"); if (cf) { fprintf(cf, "source=libretro\nsystems=\n"); fclose(cf); } }
 	sp = 1; scr = S_CONFIG; enter(S_CFGPAGE, CFG_SCRAPER); snap("scraper_page_libretro", 12);
 	snprintf(bst, sizeof(bst), "off"); bcount = 0; nbdevs = 0;
@@ -166,6 +174,10 @@ int main(int argc, char **argv)
 	scr = S_MAIN; sp = 0; sel = 6; confirm = 1; snap("confirm_reboot", 12);
 	confirm = 2; sel = 7; snap("confirm_shutdown", 12);
 	mapping = 1; map_step = 3; snprintf(map_msg, sizeof(map_msg), "Already used for A"); snap("mapper", 12); mapping = 0;
+	/* OSK on the rename box of the options menu (autocap: the next letter is a capital) */
+	confirm = 0; scr = S_MAIN; sp = 0; sel = 0; enter(S_GAMES, SYS_ALL); opt_begin(games[0].path, 0); snap("options_menu", 12);
+	opt_input(A_OK, -1); snap("osk_rename_slide", 2); snap("osk_rename", 12);
+	osk_close(); opt_close();
 	/* empty states */
 	confirm = 0; scr = S_MAIN; sp = 0;
 	if (system("rm -f " FAV_FILE)) return 1;

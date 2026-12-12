@@ -12,6 +12,10 @@ gcc -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -DROMS_ROOT=\"/tmp/galla-
 gcc -std=gnu11 -O1 -w -DROMS_ROOT=\"/tmp/galla-test-roms\" \
 	-I"$here/mock" -I"$here/../src" -o "$out/fbtest" "$here/fbtest.c" "$here/mock/sdl_mock.c" -lm
 "$out/fbtest"
+# the on-screen keyboard's logic (typing, caret, shift, limits, callbacks)
+gcc -std=gnu11 -O1 -Wall -Wextra -Wno-unused-parameter -DROMS_ROOT=\"/tmp/galla-test-roms\" \
+	-I"$here/mock" -I"$here/../src" -o "$out/osk_test" "$here/osk_test.c" "$here/mock/sdl_mock.c" -lm
+"$out/osk_test"
 if python3 -c 'import PIL' 2>/dev/null; then
 	python3 - "$out" <<'PY'
 import sys, glob
