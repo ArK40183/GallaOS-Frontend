@@ -166,6 +166,7 @@ int main(int argc, char **argv)
 	osk_close();
 	{ FILE *cf = fopen(SCRAPER_CFG, "w"); if (cf) { fprintf(cf, "source=libretro\nsystems=\n"); fclose(cf); } }
 	sp = 1; scr = S_CONFIG; enter(S_CFGPAGE, CFG_SCRAPER); snap("scraper_page_libretro", 12);
+	sc_src = 2; build(); snap("scraper_page_launchbox", 12);
 	snprintf(bst, sizeof(bst), "off"); bcount = 0; nbdevs = 0;
 	snprintf(wst, sizeof(wst), "off"); wssid[0] = wip[0] = 0; nwnets = 0; sp = 0;
 	scr = S_MAIN; sp = 0; enter(S_TESTER, 0);
