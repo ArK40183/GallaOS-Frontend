@@ -122,7 +122,7 @@ int main(int argc, char **argv)
 	scr = S_MAIN; sp = 0; enter(S_CREDITS, 0); snap("credits", 12);
 	scr = S_MAIN; sp = 0; enter(S_THIRD, 0); snap("third", 12);
 	scr = S_MAIN; sp = 0; enter(S_CONFIG, 0); sel = 3; snap("config", 12);
-	sel = 8; snap("config_check_for_updates", 12);
+	sel = 9; snap("config_check_for_updates", 12);
 	update_dialog = 2; update_choice = 0; update_prerelease = 1;
 	snprintf(update_version, sizeof(update_version), "1.2.3-beta1");
 	snprintf(update_title, sizeof(update_title), "GallaOS 1.2.3-beta1");
@@ -146,6 +146,16 @@ int main(int argc, char **argv)
 	enter(S_BTLIST, 0); snap("bluetooth_paired", 12);
 	bdevs[0].paired = bdevs[1].paired = 0; sp = 2; scr = S_CFGPAGE; ctx = CFG_BT; enter(S_BTLIST, 1); snap("bluetooth_scan", 12);
 	wpid = 1; wkind = WK_BTPAIR; snap("bluetooth_busy", 12); wpid = 0;
+	/* Configuration > Scraper: no key yet, key + systems chosen, running, finished, the key keyboard and the systems list */
+	remove(SCRAPER_CFG);
+	scr = S_CONFIG; sp = 1; enter(S_CFGPAGE, CFG_SCRAPER); snap("scraper_page_empty", 12);
+	{ FILE *cf = fopen(SCRAPER_CFG, "w"); if (cf) { fprintf(cf, "key=0123456789abcdef0123456789abcdef\nsystems=gb gba\n"); fclose(cf); } }
+	sp = 1; scr = S_CONFIG; enter(S_CFGPAGE, CFG_SCRAPER); snap("scraper_page_ready", 12);
+	enter(S_SCRSYS, 0); snap("scraper_systems", 12); go_back();
+	spid = 1; snprintf(sc_state, sizeof(sc_state), "running"); sc_done = 12; sc_total = 340; sc_saved = 9; sc_missing = 3;
+	snprintf(sc_cur, sizeof(sc_cur), "Super Mario 64"); build(); snap("scraper_running", 12); spid = 0;
+	snprintf(sc_state, sizeof(sc_state), "done"); sc_cur[0] = 0; sc_saved = 301; sc_missing = 39; build(); snap("scraper_done", 12);
+	sc_cfg_ok(0); snap("scraper_key_keyboard", 12); sc_kb = 0;
 	snprintf(bst, sizeof(bst), "off"); bcount = 0; nbdevs = 0;
 	snprintf(wst, sizeof(wst), "off"); wssid[0] = wip[0] = 0; nwnets = 0; sp = 0;
 	scr = S_MAIN; sp = 0; enter(S_TESTER, 0);
