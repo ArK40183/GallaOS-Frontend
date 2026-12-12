@@ -129,6 +129,14 @@ int main(int argc, char **argv)
 	snap("update_available_prerelease", 12); update_dialog = 0;
 	update_dialog = 3; snap("update_none", 12); update_dialog = 0;
 	scr = S_CONFIG; enter(S_CFGPAGE, 3); snap("cfgpage", 12);
+	/* Configuration > Power: the power button sleeps by default, and can be switched off (the galla-power daemon reads the file) */
+	unlink(GALLA_DIR "/powerbtn");
+	scr = S_CONFIG; sp = 1; enter(S_CFGPAGE, 4); snap("power_page_sleep", 12);
+	powerbtn_toggle(); build(); snap("power_page_off", 12);
+	{ char v[16] = ""; read_file(GALLA_DIR "/powerbtn", v, sizeof(v)); v[strcspn(v, "\r\n")] = 0;
+	  if (!strcmp(v, "Off") && !powerbtn_on()) puts("powerbtn: off ok"); else { printf("powerbtn: FAIL (%s)\n", v); return 1; } }
+	powerbtn_toggle(); if (powerbtn_on()) puts("powerbtn: sleep ok"); else { puts("powerbtn: FAIL toggle back"); return 1; }
+	scr = S_CONFIG; sp = 1;
 	/* Customisation: boot / power-off animation switches (default On, saved as On/Off) */
 	remove(BOOTANIM_FILE); remove(POWERANIM_FILE);
 	scr = S_CONFIG; sp = 1; enter(S_CFGPAGE, 1); sel = nitems - 2; snap("customisation_anim_on", 12);
