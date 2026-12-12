@@ -217,13 +217,14 @@ static void osk_sym_press(void)
 static void osk_commit(void)
 {
 	char out[OSK_MAX];
-	size_t l = strlen(osk.buf);
-	if ((int)l < osk.minlen) { osk.warn_t = SDL_GetTicks(); return; }
+	size_t l;
 	snprintf(out, sizeof(out), "%s", osk.buf);
 	if (!(osk.flags & OSK_PASSWORD)) {                 /* a password may end in a space; a name may not */
 		l = strlen(out);
 		while (l && out[l - 1] == ' ') out[--l] = 0;
 	}
+	/* the minimum applies to what is handed over, so a name made only of spaces cannot pass as "long enough" */
+	if ((int)strlen(out) < osk.minlen) { memset(out, 0, sizeof(out)); osk.warn_t = SDL_GetTicks(); return; }
 	void (*done)(const char *, void *) = osk.done;
 	void *ud = osk.ud;
 	osk_close();
