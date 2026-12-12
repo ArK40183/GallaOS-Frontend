@@ -54,6 +54,7 @@
 #define FAV_FILE    GALLA_DIR "/favourites"
 #define HIST_FILE   GALLA_DIR "/history"
 #define ACT_FILE    GALLA_DIR "/activity"
+#define TIME_FILE   GALLA_DIR "/playtime"             /* "<seconds>\t<path>", written by galla-session */
 #define COVER_DIR   GALLA_DIR "/covers"
 #define ART_DIR     ROMS_ROOT "/artwork"         /* ROMS:/artwork mirrors roms/: roms/gb/x/mario.gb -> artwork/gb/x/mario.gb.png */
 #define APP_DIR     GALLA_DIR "/apps"
@@ -1103,6 +1104,22 @@ static int plays_for(const char *path)
 		if (t && !strcmp(t + 1, path)) return atoi(l[i]);
 	}
 	return 0;
+}
+
+/* total seconds played; 0 = none recorded */
+static long playtime_for(const char *path)
+{
+	char l[PL + 32];
+	long secs = 0;
+	FILE *f = fopen(TIME_FILE, "r");
+	if (!f) return 0;
+	while (!secs && fgets(l, sizeof(l), f)) {
+		l[strcspn(l, "\r\n")] = 0;
+		char *t = strchr(l, '\t');
+		if (t && !strcmp(t + 1, path)) secs = atol(l);
+	}
+	fclose(f);
+	return secs;
 }
 
 /* ------------------------------------------------------- render helpers */
@@ -3188,6 +3205,13 @@ static void build(void)
 			int gi = find_game(t + 1);
 			if (gi < 0) continue;
 			snprintf(buf, sizeof(buf), "%d play%s", atoi(l[i]), atoi(l[i]) == 1 ? "" : "s");
+			long secs = playtime_for(t + 1);
+			if (secs > 0) {
+				size_t len = strlen(buf);
+				if (secs < 60) snprintf(buf + len, sizeof(buf) - len, " - <1m");
+				else if (secs < 3600) snprintf(buf + len, sizeof(buf) - len, " - %ldm", secs / 60);
+				else snprintf(buf + len, sizeof(buf) - len, " - %ldh %ldm", secs / 3600, secs / 60 % 60);
+			}
 			add_item(games[gi].title, buf, atoi(l[i]));
 		}
 		if (nitems > 1) qsort(items, nitems, sizeof(Item), cmp_item_count);
