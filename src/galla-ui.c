@@ -1801,7 +1801,8 @@ static void shader_step(int dir)
 
 #define BOOTANIM_FILE  GALLA_DIR "/bootanim"      /* "On" / "Off"; missing = On */
 #define POWERANIM_FILE GALLA_DIR "/poweranim"
-static int boot_anim_on = 1, power_anim_on = 1;   /* Settings > Customisation > Boot animation / Power-off animation */
+#define QUITANIM_FILE  GALLA_DIR "/quitanim"
+static int boot_anim_on = 1, power_anim_on = 1, quit_anim_on = 1;   /* Settings > Customisation > Boot / Power-off / Game-exit animation */
 
 static int anim_load(const char *file)
 {
@@ -1837,7 +1838,7 @@ static void powerbtn_toggle(void)
 	if (f) { fprintf(f, "%s\n", on ? "Sleep" : "Off"); fclose(f); }
 }
 
-/* one Customisation row: 0 color scheme, 1 font size, 2 list density, 3 boot logo, 4 game sort, 5 shader, 6 artwork, 7 boot animation, 8 power-off animation */
+/* one Customisation row: 0 color scheme, 1 font size, 2 list density, 3 boot logo, 4 game sort, 5 shader, 6 artwork, 7 boot animation, 8 power-off animation, 9 game-exit animation */
 static void custom_step(int which, int dir)
 {
 	if (which == 1) fontsize_toggle();
@@ -1848,6 +1849,7 @@ static void custom_step(int which, int dir)
 	else if (which == 6) artstyle_toggle();
 	else if (which == 7) anim_toggle(&boot_anim_on, BOOTANIM_FILE);
 	else if (which == 8) anim_toggle(&power_anim_on, POWERANIM_FILE);
+	else if (which == 9) anim_toggle(&quit_anim_on, QUITANIM_FILE);
 	else theme_step(dir);
 }
 
@@ -3466,6 +3468,7 @@ static void build(void)
 			add_item("Boot logo", !logo_custom ? "Default" : access(LOGO_PPM, R_OK) ? "Custom (no image)" : "Custom", 3);
 			add_item("Boot animation", boot_anim_on ? "On" : "Off", 7);
 			add_item("Power-off animation", power_anim_on ? "On" : "Off", 8);
+			add_item("Game-exit animation", quit_anim_on ? "On" : "Off", 9);
 		} else if (ctx == 2) {                       /* Connectivity */
 			int on = strcmp(wst, "off") && strcmp(wst, "nodev"), conn = !strcmp(wst, "connected");
 			add_item("Wi-Fi", !strcmp(wst, "nodev") ? "No chip found" : on ? "On" : "Off", 0);
@@ -3574,11 +3577,16 @@ static void go_back(void)
 	if (scr == S_MAIN) { sel = main_sel; refresh_main(); }
 }
 
+#define RETURN_MARK "/run/galla/returned"      /* tmpfs: written at launch, read once by the next launcher start */
+static char quit_title[160];                    /* name of the game being started, shown by the game-exit animation */
+
 static void launch_entry(const char *sys, const char *path, const char *last, const char *core)
 {
 	mkdir("/run/galla", 0755);
 	FILE *f = fopen(LAUNCH_FILE, "w");
 	if (f) { fprintf(f, "%s\n%s\n%s\n", sys, path, core ? core : ""); fclose(f); }
+	if ((f = fopen(RETURN_MARK, "w"))) { fprintf(f, "%s\n", quit_title); fclose(f); }   /* the launcher restarts when the game ends */
+	quit_title[0] = 0;
 	if (last) {
 		f = fopen(LAST_FILE, "w");
 		if (f) { fprintf(f, "%s\n", last); fclose(f); }
@@ -3587,6 +3595,7 @@ static void launch_entry(const char *sys, const char *path, const char *last, co
 
 static void launch_game(int gi)
 {
+	snprintf(quit_title, sizeof(quit_title), "%s", games[gi].title);
 	launch_entry(systems[games[gi].sys].dir, games[gi].path, games[gi].path, games[gi].core);
 	push_history(games[gi].path);
 	bump_activity(games[gi].path);
@@ -4853,6 +4862,139 @@ static int boot_draw(float dt, float t, Uint32 now)
 	return 1;
 }
 
+/* ------------------------------------------------- game-exit animation
+ * What you see when a game ends and the launcher takes the screen back. The launcher restarts after every game, so
+ * launch_entry() leaves RETURN_MARK behind and the next start plays this once (any button skips it):
+ *    0 -  60 ms   black
+ *   60 - 200      a "Game closed" chip opens over the dimmed menu, which is pulled back from 118% to 100% (ease-out)
+ *  200 - 560      the chip holds with the game's name; fine scanlines drain from the picture
+ *  560 - 700      the chip closes
+ *  380 - 780      the dimming lifts: the menu settles into place at full brightness
+ *  700 - 1050     a light sweep runs up the screen, the way the boot sweep runs down it
+ * Draws in the current colour scheme, over the live menu, with the same primitives as the power-off sequence. */
+#define QT_OPEN_AT    60
+#define QT_OPEN_END   200
+#define QT_CLOSE_AT   560
+#define QT_CLOSE_END  700
+#define QT_LIFT_AT    380
+#define QT_LIFT_END   780
+#define QT_ZOOM_END   780
+#define QT_SWEEP_AT   700
+#define QT_END        1050
+
+static int qt_on, qt_started;
+static Uint32 qt_t0;
+static SDL_Texture *qt_tex;                    /* the live menu, copied here every frame while it is scaled */
+static char qt_name[160];
+
+static void qt_begin(const char *name)
+{
+	qt_on = 1; qt_started = 0;
+	if (name != qt_name) snprintf(qt_name, sizeof(qt_name), "%s", name ? name : "");   /* main() passes qt_name itself */
+}
+
+static void qt_end(void)
+{
+	qt_on = 0;
+	if (qt_tex) { SDL_DestroyTexture(qt_tex); qt_tex = NULL; }
+}
+
+/* 1 if the last launch left a marker (and takes it, so the animation plays once); the game's name goes into qt_name */
+static int qt_take_marker(void)
+{
+	FILE *f = fopen(RETURN_MARK, "r");
+	if (!f) return 0;
+	qt_name[0] = 0;
+	if (fgets(qt_name, sizeof(qt_name), f)) qt_name[strcspn(qt_name, "\r\n")] = 0;
+	fclose(f);
+	unlink(RETURN_MARK);
+	return 1;
+}
+
+/* the chip's "back" arrow, 10 x 9 logical pixels */
+static void qt_arrow(int x, int y)
+{
+	for (int i = 0; i < 5; i++) rect(x + i, y + 4 - i, 1, 2 * i + 1, K_WHITE);
+	rect(x + 5, y + 3, 5, 3, K_WHITE);
+	rect(x + 1, y + 4, 4, 1, K_REDL);
+}
+
+static void qt_chip(int ms)
+{
+	const int dw = 176, dh = 44;
+	float open = pw_p(ms, QT_OPEN_AT, QT_OPEN_END) * (1.f - pw_p(ms, QT_CLOSE_AT, QT_CLOSE_END));
+	int h = (int)(dh * (1.f - (1.f - open) * (1.f - open)) + .5f);
+	int x = (LW - dw) / 2, fy = (LH - dh) / 2;
+	int y = fy + (dh - h) / 2;
+	SDL_Rect clip = { x + 1, y + 1, dw - 2, h - 2 };
+	char nm[160];
+	int tx = x + 34, room = dw - 34 - 10;
+	if (h < 4) return;
+	pshadow(x, y, dw, h, 160);
+	pbox(x, y, dw, h, K_REDD, K_WHITE);
+	SDL_RenderSetClipRect(ren, &clip);                  /* contents are revealed and hidden with the chip */
+	rect(x + 3, fy + 3, dw - 6, 1, K_REDM);
+	rect(x + 10, fy + 12, 20, 20, K_PANEL);             /* arrow tile */
+	rect(x + 10, fy + 12, 20, 1, K_REDM);
+	qt_arrow(x + 15, fy + 17);
+	text("Game closed", 1, K_WHITE, tx, fy + 11, T_L | T_BOLD, 255);
+	snprintf(nm, sizeof(nm), "%s", qt_name[0] ? qt_name : "Back to the menu");
+	while (text_w(nm, 1, 0) > room && strlen(nm) > 4) {  /* cut to fit, on a character boundary */
+		size_t n = strlen(nm) - 1;
+		while (n > 0 && ((unsigned char)nm[n] & 0xC0) == 0x80) n--;
+		nm[n] = 0;
+		if (text_w(nm, 1, 0) + text_w("...", 1, 0) <= room) { strcat(nm, "..."); break; }
+	}
+	text(nm, 1, K_DIM, tx, fy + 25, T_L, 255);
+	SDL_RenderSetClipRect(ren, NULL);
+}
+
+/* Returns 1 once the menu is fully shown and the animation is over. */
+static int qt_draw(float dt, float t, Uint32 now)
+{
+	int ms, w, h;
+	float z, e;
+	if (!qt_started) { qt_started = 1; qt_t0 = now; }
+	ms = (int)(now - qt_t0);
+	SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+	SDL_RenderClear(ren);
+	if (ms < QT_OPEN_AT) return 0;
+	draw_frame(dt, t, now, 0.f);                        /* the live menu; it is scaled from a copy of itself */
+	if (!qt_tex) {
+		qt_tex = SDL_CreateTexture(ren, canvas->format->format, SDL_TEXTUREACCESS_STREAMING, LW, LH);
+		if (qt_tex) SDL_SetTextureBlendMode(qt_tex, SDL_BLENDMODE_NONE);
+	}
+	CANVAS_SYNC();
+	if (qt_tex) {
+		SDL_Rect d;
+		e = 1.f - pw_p(ms, 0, QT_ZOOM_END);
+		z = 1.f + .18f * e * e * e;                     /* ease-out: fast at first, settles softly */
+		w = (int)(LW * z + .5f); h = (int)(LH * z + .5f);
+		d = (SDL_Rect){ (LW - w) / 2, (LH - h) / 2, w, h };
+		SDL_UpdateTexture(qt_tex, NULL, canvas->pixels, canvas->pitch);
+		SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+		SDL_RenderClear(ren);
+		SDL_RenderCopy(ren, qt_tex, NULL, &d);
+	}
+	{
+		float lift = pw_p(ms, QT_LIFT_AT, QT_LIFT_END);
+		float dimk = 1.f - lift * lift * (3.f - 2.f * lift);
+		float scan = 1.f - pw_p(ms, QT_OPEN_END, QT_LIFT_END);
+		rect_a(0, 0, LW, LH, K_BLACK, (int)(205 * dimk));
+		for (int y = 0; scan > 0.f && y < LH; y += 2)    /* fine scanlines, draining away */
+			rect_a(0, y, LW, 1, K_BLACK, (int)(110 * scan));
+	}
+	qt_chip(ms);
+	if (ms >= QT_SWEEP_AT && ms < QT_END) {
+		float p = pw_p(ms, QT_SWEEP_AT, QT_END);
+		int y = LH + 20 - (int)((LH + 40) * p), a = (int)(60 * (1.f - p * .6f));
+		rect_a(0, y - 14, LW, 28, K_RED, a / 3);
+		rect_a(0, y - 7, LW, 14, K_REDL, a / 2);
+		rect_a(0, y - 1, LW, 2, K_WHITE, a * 2);
+	}
+	return ms >= QT_END;
+}
+
 static void present_fb(void)
 {
 	const int S = UI_SCALE;
@@ -4973,6 +5115,7 @@ static int ui_init(void)
 	logo_load();
 	boot_anim_on = anim_load(BOOTANIM_FILE);
 	power_anim_on = anim_load(POWERANIM_FILE);
+	quit_anim_on = anim_load(QUITANIM_FILE);
 	bake_font();
 	bake_icons();
 	bake_bg();
@@ -5017,6 +5160,7 @@ int main(void)
 	Uint32 prev = SDL_GetTicks();
 	float t = 0, fade = 1.f;
 	if (!mapping && boot_first() && boot_anim_on) { boot_begin(); fade = 0.f; }   /* first launch after power-on: play the boot-up animation */
+	else if (!mapping && qt_take_marker() && quit_anim_on) { qt_begin(qt_name); fade = 0.f; }   /* back from a game: play the game-exit animation */
 	int quit = 0, last_sel = -1, last_scr = -1;
 	for (;;) {
 		SDL_Event e;
@@ -5043,6 +5187,10 @@ int main(void)
 			raw_press = -1;
 			if (bu_on) {                               /* any button skips the boot-up animation */
 				if (act != A_NONE || rp >= 0) boot_end();
+				act = A_NONE; rp = -1; rep_dir = A_NONE;
+			}
+			if (qt_on) {                               /* ... and the game-exit one */
+				if (act != A_NONE || rp >= 0) qt_end();
 				act = A_NONE; rp = -1; rep_dir = A_NONE;
 			}
 			if (asleep) {
@@ -5182,6 +5330,8 @@ int main(void)
 			if (power_draw(dt, t, now) && !pw_issued) { pw_issued = 1; do_power(2); }
 		} else if (bu_on) {
 			if (boot_draw(dt, t, now)) boot_end();
+		} else if (qt_on) {
+			if (qt_draw(dt, t, now)) qt_end();
 		} else draw_frame(dt, t, now, fade);
 		present();
 		/* cap at ~60fps; only the SDL fallback with real vsync paces itself */
