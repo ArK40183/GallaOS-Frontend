@@ -4638,10 +4638,56 @@ static void pw_panel(int ms)
 	SDL_RenderSetClipRect(ren, NULL);
 }
 
+/* the three screen-off shapes, shared by the power-off and boot-up animations (e: 0 = picture/line start, 1 = end) */
+
+/* picture <-> line: the frozen picture squeezed to a bright horizontal line */
+static void pw_collapse(float e, SDL_Texture *tex)
+{
+	float k = e * e * e;
+	int h = (int)(LH * (1.f - k) + .5f), y;
+	if (h < 2) h = 2;
+	y = LH / 2 - h / 2;
+	if (tex) {
+		SDL_Rect d = { 0, y, LW, h };
+		SDL_RenderCopy(ren, tex, NULL, &d);
+	}
+	rect_a(0, y, LW, h, K_WHITE, (int)(255 * k * k));            /* the picture blooms to white */
+	if (e > .45f) {                                              /* glow bleeding off the line */
+		int g = (int)(70 * clampf((e - .45f) / .55f, 0.f, 1.f));
+		rect_a(0, y - 3, LW, h + 6, K_REDL, g);
+		rect_a(0, y - 7, LW, h + 14, K_RED, g / 2);
+	}
+}
+
+/* line <-> dot */
+static void pw_shrink(float e)
+{
+	int cx = LW / 2, cy = LH / 2;
+	float k = e * e * (3.f - 2.f * e);
+	int w = (int)(LW * (1.f - k) + .5f), th = 2 + (int)(2.f * k + .5f);
+	if (w < 4) w = 4;
+	rect_a(cx - w / 2 - 6, cy - th / 2 - 4, w + 12, th + 8, K_RED, 70);
+	rect_a(cx - w / 2 - 3, cy - th / 2 - 2, w + 6, th + 4, K_REDL, 120);
+	rect(cx - w / 2, cy - th / 2, w, th, K_WHITE);
+}
+
+/* the spark around a dying (e: 0 -> 1) or igniting (e: 1 -> 0) dot */
+static void pw_spark(float e)
+{
+	int cx = LW / 2, cy = LH / 2;
+	float f = (1.f - e) * (1.f - e);
+	int a = (int)(255 * f), r = 3 + (int)(26 * (1.f - f)), core = e < .35f ? 4 : e < .7f ? 2 : 0;
+	rect_a(cx - r, cy - 1, r * 2, 2, K_REDL, (int)(200 * f));    /* horizontal flare */
+	rect_a(cx - 1, cy - r / 2, 2, r, K_REDL, (int)(160 * f));     /* vertical flare, shorter */
+	rect_a(cx - 6, cy - 6, 12, 12, K_RED, (int)(90 * f));         /* halo */
+	if (core) rect_a(cx - core / 2, cy - core / 2, core, core, K_WHITE, a);
+	else rect_a(cx - 1, cy - 1, 2, 2, K_REDL, a);
+}
+
 /* Draws one frame of the sequence. Returns 1 once the screen is black for good. */
 static int power_draw(float dt, float t, Uint32 now)
 {
-	int ms = (int)(now - pw_t0), cx = LW / 2, cy = LH / 2;
+	int ms = (int)(now - pw_t0);
 	int dim = (int)(150 * pw_p(ms, 0, 220));
 	if (ms < PW_LINE_AT) {
 		draw_frame(dt, t, now, 0.f);
@@ -4658,42 +4704,80 @@ static int power_draw(float dt, float t, Uint32 now)
 		SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
 		SDL_RenderClear(ren);
 	}
-	if (ms < PW_DOT_AT) {                          /* picture -> line */
-		float e = pw_p(ms, PW_LINE_AT, PW_DOT_AT);
-		float k = e * e * e;
-		int h = (int)(LH * (1.f - k) + .5f), y;
-		if (h < 2) h = 2;
-		y = cy - h / 2;
-		if (pw_tex) {
-			SDL_Rect d = { 0, y, LW, h };
-			SDL_RenderCopy(ren, pw_tex, NULL, &d);
-		}
-		rect_a(0, y, LW, h, K_WHITE, (int)(255 * k * k));            /* the picture blooms to white */
-		if (e > .45f) {                                              /* glow bleeding off the line */
-			int g = (int)(70 * pw_p(ms, PW_LINE_AT + 180, PW_DOT_AT));
-			rect_a(0, y - 3, LW, h + 6, K_REDL, g);
-			rect_a(0, y - 7, LW, h + 14, K_RED, g / 2);
+	if (ms < PW_DOT_AT) pw_collapse(pw_p(ms, PW_LINE_AT, PW_DOT_AT), pw_tex);
+	else if (ms < PW_GLOW_AT) pw_shrink(pw_p(ms, PW_DOT_AT, PW_GLOW_AT));
+	else if (ms < PW_END) pw_spark(pw_p(ms, PW_GLOW_AT, PW_END));
+	else return 1;
+	return 0;
+}
+
+/* ------------------------------------------------- boot-up animation
+ * The power-off sequence played backwards, over the live menu, once the launcher takes over from the boot logo:
+ *    0 -  150 ms   black
+ *  150 -  450      a dot ignites with a spark
+ *  450 -  750      it stretches into a line
+ *  750 - 1150      the line opens into the menu, which blooms in from white
+ * 1150 - 1650      a faint light sweep runs down the screen
+ * It plays once per power-on (not when you come back from a game) and any button skips it. */
+#define BU_DOT_AT    150
+#define BU_LINE_AT   450
+#define BU_OPEN_AT   750
+#define BU_SWEEP_AT  1150
+#define BU_END       1650
+#define BOOT_MARK    "/run/galla/booted"       /* /run is a tmpfs: the marker is gone after every power cycle */
+
+static int bu_on, bu_started;
+static Uint32 bu_t0;
+static SDL_Texture *bu_tex;                    /* the live menu, copied here every frame while it is scaled */
+
+static void boot_begin(void) { bu_on = 1; bu_started = 0; }
+
+static void boot_end(void)
+{
+	bu_on = 0;
+	if (bu_tex) { SDL_DestroyTexture(bu_tex); bu_tex = NULL; }
+}
+
+/* 1 the first time it is asked after power-on, and only if the marker could be written (else it would replay after every game) */
+static int boot_first(void)
+{
+	FILE *f;
+	if (!access(BOOT_MARK, F_OK)) return 0;
+	mkdir("/run/galla", 0755);
+	if (!(f = fopen(BOOT_MARK, "w"))) return 0;
+	fclose(f);
+	return 1;
+}
+
+/* Returns 1 on the last frame's successor, i.e. when the menu is fully shown and the animation is over. */
+static int boot_draw(float dt, float t, Uint32 now)
+{
+	int ms;
+	if (!bu_started) { bu_started = 1; bu_t0 = now; }
+	ms = (int)(now - bu_t0);
+	SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+	SDL_RenderClear(ren);
+	if (ms < BU_DOT_AT) return 0;
+	if (ms < BU_LINE_AT) { pw_spark(1.f - pw_p(ms, BU_DOT_AT, BU_LINE_AT)); return 0; }
+	if (ms < BU_OPEN_AT) { pw_shrink(1.f - pw_p(ms, BU_LINE_AT, BU_OPEN_AT)); return 0; }
+	draw_frame(dt, t, now, 0.f);                   /* the live menu; it is scaled from a copy of itself */
+	if (ms < BU_SWEEP_AT) {
+		if (!bu_tex) bu_tex = SDL_CreateTexture(ren, canvas->format->format, SDL_TEXTUREACCESS_STREAMING, LW, LH);
+		CANVAS_SYNC();
+		if (bu_tex) {
+			SDL_UpdateTexture(bu_tex, NULL, canvas->pixels, canvas->pitch);
+			SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+			SDL_RenderClear(ren);
+			pw_collapse(1.f - pw_p(ms, BU_OPEN_AT, BU_SWEEP_AT), bu_tex);
 		}
 		return 0;
 	}
-	if (ms < PW_GLOW_AT) {                         /* line -> dot */
-		float e = pw_p(ms, PW_DOT_AT, PW_GLOW_AT);
-		float k = e * e * (3.f - 2.f * e);
-		int w = (int)(LW * (1.f - k) + .5f), th = 2 + (int)(2.f * k + .5f);
-		if (w < 4) w = 4;
-		rect_a(cx - w / 2 - 6, cy - th / 2 - 4, w + 12, th + 8, K_RED, 70);
-		rect_a(cx - w / 2 - 3, cy - th / 2 - 2, w + 6, th + 4, K_REDL, 120);
-		rect(cx - w / 2, cy - th / 2, w, th, K_WHITE);
-		return 0;
-	}
-	if (ms < PW_END) {                             /* the dot sparks and dies */
-		float e = pw_p(ms, PW_GLOW_AT, PW_END), f = (1.f - e) * (1.f - e);
-		int a = (int)(255 * f), r = 3 + (int)(26 * (1.f - f)), core = e < .35f ? 4 : e < .7f ? 2 : 0;
-		rect_a(cx - r, cy - 1, r * 2, 2, K_REDL, (int)(200 * f));    /* horizontal flare */
-		rect_a(cx - 1, cy - r / 2, 2, r, K_REDL, (int)(160 * f));     /* vertical flare, shorter */
-		rect_a(cx - 6, cy - 6, 12, 12, K_RED, (int)(90 * f));         /* halo */
-		if (core) rect_a(cx - core / 2, cy - core / 2, core, core, K_WHITE, a);
-		else rect_a(cx - 1, cy - 1, 2, 2, K_REDL, a);
+	if (ms < BU_END) {
+		float p = pw_p(ms, BU_SWEEP_AT, BU_END);
+		int y = (int)((LH + 40) * p) - 20, a = (int)(60 * (1.f - p * .6f));
+		rect_a(0, y - 14, LW, 28, K_RED, a / 3);
+		rect_a(0, y - 7, LW, 14, K_REDL, a / 2);
+		rect_a(0, y - 1, LW, 2, K_WHITE, a * 2);
 		return 0;
 	}
 	return 1;
@@ -4840,6 +4924,7 @@ int main(void)
 
 	Uint32 prev = SDL_GetTicks();
 	float t = 0, fade = 1.f;
+	if (!mapping && boot_first()) { boot_begin(); fade = 0.f; }   /* first launch after power-on: play the boot-up animation */
 	int quit = 0, last_sel = -1, last_scr = -1;
 	for (;;) {
 		SDL_Event e;
@@ -4859,6 +4944,10 @@ int main(void)
 				act = A_NONE; rep_dir = A_NONE;
 			}
 			raw_press = -1;
+			if (bu_on) {                               /* any button skips the boot-up animation */
+				if (act != A_NONE || rp >= 0) boot_end();
+				act = A_NONE; rp = -1; rep_dir = A_NONE;
+			}
 			if (asleep) {
 				if (last_input != slept_mark) { screen_wake(); rep_dir = A_NONE; actq_clear(); }   /* the waking press is swallowed */
 				act = A_NONE; rp = -1;
@@ -4993,6 +5082,8 @@ int main(void)
 		SDL_RenderClear(ren);
 		if (pw_on) {
 			if (power_draw(dt, t, now) && !pw_issued) { pw_issued = 1; do_power(2); }
+		} else if (bu_on) {
+			if (boot_draw(dt, t, now)) boot_end();
 		} else draw_frame(dt, t, now, fade);
 		present();
 		/* cap at ~60fps; only the SDL fallback with real vsync paces itself */
