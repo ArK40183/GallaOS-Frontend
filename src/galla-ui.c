@@ -293,6 +293,7 @@ static void free_games(void)
 
 #define PL 512
 #define MAXL 64
+#define MAXFAV 512
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -621,12 +622,17 @@ static int read_lines(const char *file, char out[][PL], int max)
 	return n;
 }
 
-static void write_lines(const char *file, char in[][PL], int n)
+/* Written to a temporary file first, so powering off mid-save keeps the old list. Returns -1 on failure. */
+static int write_lines(const char *file, char in[][PL], int n)
 {
-	FILE *f = fopen(file, "w");
-	if (!f) return;
+	char tmp[PL];
+	snprintf(tmp, sizeof(tmp), "%s.tmp", file);
+	FILE *f = fopen(tmp, "w");
+	if (!f) return -1;
 	for (int i = 0; i < n; i++) fprintf(f, "%s\n", in[i]);
-	fclose(f);
+	int bad = fflush(f) || ferror(f) || fsync(fileno(f));
+	if (fclose(f) || bad || rename(tmp, file)) { remove(tmp); return -1; }
+	return 0;
 }
 
 /* favourites are cached: list builds call is_fav() once per game, which used to re-read the file each time */
@@ -634,26 +640,28 @@ static int fav_valid;
 
 static int is_fav(const char *path)
 {
-	static char l[MAXL][PL];
+	static char l[MAXFAV][PL];
 	static int n;
-	if (!fav_valid) { n = read_lines(FAV_FILE, l, MAXL); fav_valid = 1; }
+	if (!fav_valid) { n = read_lines(FAV_FILE, l, MAXFAV); fav_valid = 1; }
 	for (int i = 0; i < n; i++) if (!strcmp(l[i], path)) return 1;
 	return 0;
 }
 
-static void toggle_fav(const char *path)
+static int toggle_fav(const char *path)
 {
-	static char l[MAXL][PL];
-	int n = read_lines(FAV_FILE, l, MAXL), found = -1;
+	static char l[MAXFAV][PL];
+	int n = read_lines(FAV_FILE, l, MAXFAV), found = -1;
 	for (int i = 0; i < n; i++) if (!strcmp(l[i], path)) found = i;
 	if (found >= 0) {
 		for (int i = found; i + 1 < n; i++) memcpy(l[i], l[i + 1], PL);
 		n--;
-	} else if (n < MAXL) {
+	} else if (n < MAXFAV) {
 		snprintf(l[n++], PL, "%s", path);
+	} else {
+		return 1;                                     /* full */
 	}
-	write_lines(FAV_FILE, l, n);
 	fav_valid = 0;
+	return write_lines(FAV_FILE, l, n);
 }
 
 static void push_history(const char *path)
@@ -2292,8 +2300,8 @@ static const char *FAV_STAR = "\xE2\x98\x85";   /* U+2605, drawn with the built-
 
 static void add_game_items(const char *file)
 {
-	static char l[MAXL][PL];
-	int n = read_lines(file, l, MAXL);
+	static char l[MAXFAV][PL];
+	int n = read_lines(file, l, MAXFAV);
 	for (int i = 0; i < n; i++) {
 		int gi = find_game(l[i]);
 		if (gi >= 0) add_item(games[gi].title, is_fav(games[gi].path) ? FAV_STAR : "", gi);
@@ -2315,10 +2323,10 @@ static int count_apps(void)
 
 static void refresh_main(void)
 {
-	static char l[MAXL][PL];
+	static char l[MAXFAV][PL];
 	int n;
 	snprintf(main_desc[0], sizeof(main_desc[0]), "%d game%s on card", ngames, ngames == 1 ? "" : "s");
-	n = read_lines(FAV_FILE, l, MAXL);
+	n = read_lines(FAV_FILE, l, MAXFAV);
 	snprintf(main_desc[1], sizeof(main_desc[1]), "%d favourite%s", n, n == 1 ? "" : "s");
 	n = read_lines(HIST_FILE, l, MAXL);
 	snprintf(main_desc[2], sizeof(main_desc[2]), "%d recently played", n);
@@ -4440,9 +4448,11 @@ int main(void)
 				}
 				else if (act == A_X && is_game_list() && nitems && items[sel].ref >= 0) {
 					int keep = sel;
-					toggle_fav(games[items[sel].ref].path);
+					int r = toggle_fav(games[items[sel].ref].path);
 					build();
 					sel = keep < nitems ? keep : (nitems ? nitems - 1 : 0);
+					if (r > 0) show_notice("Favourites full", "Remove one first", "", "");
+					else if (r < 0) show_notice("Could not save", "favourites", "Is the SD card", "mounted?");
 				}
 			}
 		}
