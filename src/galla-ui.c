@@ -1010,6 +1010,7 @@ static int code_to_action(int code)
 }
 
 static Uint32 last_input;                             /* time of the last button press of any kind (screen timeout) */
+static volatile sig_atomic_t wake_req;               /* SIGUSR1 from galla-suspend: the device was just woken with the power button */
 
 /* Presses wait here until the main loop takes them, one per frame. Without it only the first press of a frame counted, so
  * two quick d-pad taps landing in the same frame (a slow redraw, a fast thumb) lost the second one. */
@@ -1815,6 +1816,25 @@ static void anim_toggle(int *on, const char *file)
 	FILE *f;
 	*on = !*on;
 	if ((f = fopen(file, "w"))) { fprintf(f, "%s\n", *on ? "On" : "Off"); fclose(f); }
+}
+
+/* Configuration > Power > Power button: "Sleep" (default) or "Off". The galla-power daemon reads the file on every
+ * press, so the change applies at once. Anything but off/none/0/ignore counts as Sleep. */
+#define POWERBTN_FILE GALLA_DIR "/powerbtn"
+
+static int powerbtn_on(void)
+{
+	char v[16];
+	if (read_file(POWERBTN_FILE, v, sizeof(v))) return 1;
+	v[strcspn(v, "\r\n ")] = 0;
+	return strcasecmp(v, "off") && strcasecmp(v, "none") && strcasecmp(v, "0") && strcasecmp(v, "ignore");
+}
+
+static void powerbtn_toggle(void)
+{
+	int on = !powerbtn_on();                           /* decided before fopen("w") empties the file */
+	FILE *f = fopen(POWERBTN_FILE, "w");
+	if (f) { fprintf(f, "%s\n", on ? "Sleep" : "Off"); fclose(f); }
 }
 
 /* one Customisation row: 0 color scheme, 1 font size, 2 list density, 3 boot logo, 4 game sort, 5 shader, 6 artwork, 7 boot animation, 8 power-off animation */
@@ -3486,6 +3506,8 @@ static void build(void)
 				emu_value(i, buf, sizeof(buf));
 				add_item(systems[i].name, buf, i);
 			}
+		} else if (ctx == 4) {                       /* Power */
+			add_item("Power button", powerbtn_on() ? "Sleep" : "Off", 0);
 		}
 		break;
 	case S_SCRSYS:
@@ -4327,7 +4349,7 @@ static void draw_frame(float dt, float t, Uint32 now, float fade)
 	draw_background(dt, t);
 	draw_header(scr == S_MAIN ? "GALLA" : screen_title(), scr == S_MAIN);
 
-	switch (scr == S_CFGPAGE && (ctx <= 3 || ctx == CFG_BT || ctx == CFG_SCRAPER) ? -1 : scr) {   /* -1: pages with settings are lists, drawn by default: */
+	switch (scr == S_CFGPAGE && (ctx <= 4 || ctx == CFG_BT || ctx == CFG_SCRAPER) ? -1 : scr) {   /* -1: pages with settings are lists, drawn by default: */
 	case S_MAIN: {
 		Hint h[] = { { "A", "Select" } };
 		draw_main(dt, now);
@@ -4364,6 +4386,13 @@ static void draw_frame(float dt, float t, Uint32 now, float fade)
 			h[n].glyph = "<"; h[n++].label = "Prev";
 			h[n].glyph = ">"; h[n++].label = "Next";
 			h[n].glyph = "A"; h[n++].label = "Settings";
+			h[n].glyph = "B"; h[n++].label = "Back";
+			draw_list(dt, now);
+			draw_footer(h, n);
+			break;
+		}
+		if (scr == S_CFGPAGE && ctx == 4) {
+			h[n].glyph = "A"; h[n++].label = "Change";
 			h[n].glyph = "B"; h[n++].label = "Back";
 			draw_list(dt, now);
 			draw_footer(h, n);
@@ -4519,6 +4548,7 @@ static void handle_ok(int *quit)
 		break;
 	case S_CFGPAGE:
 		if (ctx == 3 && nitems) { emu_open(items[sel].ref); break; }
+		if (ctx == 4 && nitems) { int keep = sel; powerbtn_toggle(); build(); sel = keep < nitems ? keep : 0; break; }
 		if (ctx == 2 && nitems) { wifi_cfg_ok(items[sel].ref); break; }
 		if (ctx == CFG_BT && nitems) { bt_cfg_ok(items[sel].ref); break; }
 		if (ctx == CFG_SCRAPER && nitems) { int keep = sel; sc_cfg_ok(items[sel].ref); if (scr == S_CFGPAGE) { build(); sel = keep < nitems ? keep : 0; } break; }
@@ -4958,9 +4988,29 @@ static int ui_init(void)
 	return 0;
 }
 
+/* galla-suspend sends SIGUSR1 after the power button woke the device. It writes this file only once the handler
+ * below is installed, so an older launcher is never signalled (SIGUSR1 would end it). */
+#define UI_PID_FILE "/run/galla/ui.pid"
+
+static void on_wake_signal(int sig) { (void)sig; wake_req = 1; }
+
+static void wake_hook(int install)
+{
+	if (install) {
+		struct sigaction sa;
+		FILE *f;
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = on_wake_signal;
+		sigaction(SIGUSR1, &sa, NULL);
+		mkdir("/run/galla", 0755);
+		if ((f = fopen(UI_PID_FILE, "w"))) { fprintf(f, "%d\n", (int)getpid()); fclose(f); }
+	} else unlink(UI_PID_FILE);
+}
+
 int main(void)
 {
 	if (ui_init()) return 1;
+	wake_hook(1);
 	input_map_load();
 	mapping = !map_ok && access(GALLA_DIR, W_OK) == 0;   /* no writable card: nothing to save to, keep the defaults */
 
@@ -4977,6 +5027,11 @@ int main(void)
 		float dt = clampf((now - prev) / 1000.f, 0.001f, 0.1f);
 		prev = now; t += dt;
 		update_battery(now);
+		if (wake_req) {                                /* woken with the power button: counts as activity, and lifts the screen timeout */
+			wake_req = 0;
+			last_input = now;
+			if (asleep && last_input == slept_mark) last_input++;
+		}
 
 		if (!quit) {
 			int act = poll_input(now);
@@ -5043,6 +5098,7 @@ int main(void)
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx <= 1) settings_adjust(act == A_RIGHT ? 1 : -1);
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx == CFG_SCRAPER && nitems && items[sel].ref == 5) { int keep = sel; sc_source_cycle(act == A_LEFT ? -1 : 1); build(); sel = keep < nitems ? keep : 0; }
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx == 3) emu_adjust(act == A_RIGHT ? 1 : -1);
+				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx == 4 && nitems) { int keep = sel; powerbtn_toggle(); build(); sel = keep < nitems ? keep : 0; }
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_COREOPTS) copt_adjust(act == A_RIGHT ? 1 : -1);
 				else if (act == A_X && scr == S_COREOPTS) copt_reset();
 				else if (act == A_LEFT && nitems) sel = (int)fmaxf(0, sel - (LIST_VIS - 1));
@@ -5136,6 +5192,7 @@ int main(void)
 	}
 out:
 	if (asleep) screen_wake();                     /* never leave the backlight off behind us */
+	wake_hook(0);
 	free_games(); free(items); ovr_free(); free(bnames);
 	SDL_DestroyRenderer(ren);
 	if (pres_tex) SDL_DestroyTexture(pres_tex);
