@@ -3347,6 +3347,51 @@ static int cover_path(const Game *g, int n, char *out, size_t sz)
 	return -1;
 }
 
+/* Area-average (box filter) resize to tw x th. SDL_SoftStretchLinear only blends a 2x2 neighbourhood, so shrinking a large
+ * cover to 80x80 skips most source pixels and comes out noisy/broken. This weights every source pixel by how much of it
+ * lands in each destination pixel (alpha-weighted, so transparent edges don't bleed dark). Returns a new RGBA32 surface. */
+static SDL_Surface *area_resize(SDL_Surface *src, int tw, int th)
+{
+	int sw = src->w, sh = src->h;
+	SDL_Surface *dst = SDL_CreateRGBSurfaceWithFormat(0, tw, th, 32, SDL_PIXELFORMAT_RGBA32);
+	float *tmp = malloc((size_t)sh * tw * 4 * sizeof(float));   /* horizontal pass, premultiplied RGBA */
+	if (!dst || !tmp) { free(tmp); if (dst) SDL_FreeSurface(dst); return NULL; }
+	float xr = (float)sw / tw, yr = (float)sh / th;
+	for (int y = 0; y < sh; y++) {
+		const Uint8 *row = (const Uint8 *)src->pixels + (size_t)y * src->pitch;
+		for (int x = 0; x < tw; x++) {
+			float a0 = x * xr, a1 = a0 + xr, acc[4] = { 0, 0, 0, 0 };
+			int i0 = (int)a0, i1 = (int)ceilf(a1); if (i1 > sw) i1 = sw;
+			for (int i = i0; i < i1; i++) {
+				float w = fminf(a1, i + 1.f) - fmaxf(a0, (float)i), al = row[i * 4 + 3] / 255.f;
+				acc[0] += w * row[i * 4] * al; acc[1] += w * row[i * 4 + 1] * al;
+				acc[2] += w * row[i * 4 + 2] * al; acc[3] += w * al;
+			}
+			float *t = tmp + ((size_t)y * tw + x) * 4;
+			for (int k = 0; k < 4; k++) t[k] = acc[k] / xr;
+		}
+	}
+	for (int y = 0; y < th; y++) {
+		Uint8 *out = (Uint8 *)dst->pixels + (size_t)y * dst->pitch;
+		float b0 = y * yr, b1 = b0 + yr;
+		int j0 = (int)b0, j1 = (int)ceilf(b1); if (j1 > sh) j1 = sh;
+		for (int x = 0; x < tw; x++) {
+			float acc[4] = { 0, 0, 0, 0 };
+			for (int j = j0; j < j1; j++) {
+				float w = fminf(b1, j + 1.f) - fmaxf(b0, (float)j);
+				const float *t = tmp + ((size_t)j * tw + x) * 4;
+				for (int k = 0; k < 4; k++) acc[k] += w * t[k];
+			}
+			for (int k = 0; k < 4; k++) acc[k] /= yr;
+			float a = acc[3];
+			for (int k = 0; k < 3; k++) out[x * 4 + k] = (Uint8)clampi((int)(a > 0.0001f ? acc[k] / a + 0.5f : 0), 0, 255);
+			out[x * 4 + 3] = (Uint8)clampi((int)(a * 255.f + 0.5f), 0, 255);
+		}
+	}
+	free(tmp);
+	return dst;
+}
+
 static void load_cover(const Game *g)
 {
 	if (!art_reload && !strcmp(cover_key, g->path)) return;
@@ -3374,10 +3419,12 @@ static void load_cover(const Game *g)
 		 * hard pixels of the logical canvas */
 		float c = fminf(COVER / (float)src->w, COVER / (float)src->h);
 		int tw = clampi((int)(src->w * c), 1, COVER), th = clampi((int)(src->h * c), 1, COVER);
-		dst = SDL_CreateRGBSurfaceWithFormat(0, tw, th, 32, SDL_PIXELFORMAT_RGBA32);
+		if (c < 1.f) dst = area_resize(src, tw, th);
+		else {
+			dst = SDL_CreateRGBSurfaceWithFormat(0, tw, th, 32, SDL_PIXELFORMAT_RGBA32);
+			if (dst) SDL_SoftStretch(src, NULL, dst, NULL);
+		}
 		if (dst) {
-			if (c < 1.f) SDL_SoftStretchLinear(src, NULL, dst, NULL);
-			else SDL_SoftStretch(src, NULL, dst, NULL);
 			cover_tex = SDL_CreateTextureFromSurface(ren, dst);
 			cover_w = tw; cover_h = th;
 			SDL_FreeSurface(dst);
@@ -3387,9 +3434,14 @@ static void load_cover(const Game *g)
 			int box = COVER * UI_SCALE;
 			float c2 = fminf(box / (float)src->w, box / (float)src->h);
 			int aw = clampi((int)(src->w * c2), 1, box), ah = clampi((int)(src->h * c2), 1, box);
-			SDL_Surface *scl = SDL_CreateRGBSurfaceWithFormat(0, aw, ah, 32, SDL_PIXELFORMAT_RGBA32);
+			SDL_Surface *scl;
+			if (c2 < 1.f) scl = area_resize(src, aw, ah);
+			else {
+				scl = SDL_CreateRGBSurfaceWithFormat(0, aw, ah, 32, SDL_PIXELFORMAT_RGBA32);
+				if (scl && SDL_SoftStretchLinear(src, NULL, scl, NULL)) { SDL_FreeSurface(scl); scl = NULL; }
+			}
 			SDL_Surface *sq = SDL_CreateRGBSurfaceWithFormat(0, box, box, 32, canvas->format->format);
-			if (scl && sq && !SDL_SoftStretchLinear(src, NULL, scl, NULL)) {
+			if (scl && sq) {
 				SDL_Rect at = { (box - aw) / 2, (box - ah) / 2, aw, ah };
 				SDL_FillRect(sq, NULL, SDL_MapRGB(sq->format, K_PANEL.r, K_PANEL.g, K_PANEL.b));
 				SDL_SetSurfaceBlendMode(scl, SDL_BLENDMODE_BLEND);
