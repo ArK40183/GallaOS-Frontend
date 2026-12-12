@@ -1796,7 +1796,28 @@ static void shader_step(int dir)
 	if ((f = fopen(SHADER_FILE, "w"))) { fprintf(f, "%s\n", shaders[shader_cur].id); fclose(f); }
 }
 
-/* one Customisation row: 0 color scheme, 1 font size, 2 list density, 3 boot logo, 4 game sort, 5 shader, 6 artwork */
+/* ------------------------------------------------------- start-up / shutdown animations */
+
+#define BOOTANIM_FILE  GALLA_DIR "/bootanim"      /* "On" / "Off"; missing = On */
+#define POWERANIM_FILE GALLA_DIR "/poweranim"
+static int boot_anim_on = 1, power_anim_on = 1;   /* Settings > Customisation > Boot animation / Power-off animation */
+
+static int anim_load(const char *file)
+{
+	char v[16];
+	if (read_file(file, v, sizeof(v))) return 1;
+	v[strcspn(v, "\r\n")] = 0;
+	return strcasecmp(v, "Off") != 0;
+}
+
+static void anim_toggle(int *on, const char *file)
+{
+	FILE *f;
+	*on = !*on;
+	if ((f = fopen(file, "w"))) { fprintf(f, "%s\n", *on ? "On" : "Off"); fclose(f); }
+}
+
+/* one Customisation row: 0 color scheme, 1 font size, 2 list density, 3 boot logo, 4 game sort, 5 shader, 6 artwork, 7 boot animation, 8 power-off animation */
 static void custom_step(int which, int dir)
 {
 	if (which == 1) fontsize_toggle();
@@ -1805,6 +1826,8 @@ static void custom_step(int which, int dir)
 	else if (which == 4) sort_step(dir);
 	else if (which == 5) shader_step(dir);
 	else if (which == 6) artstyle_toggle();
+	else if (which == 7) anim_toggle(&boot_anim_on, BOOTANIM_FILE);
+	else if (which == 8) anim_toggle(&power_anim_on, POWERANIM_FILE);
 	else theme_step(dir);
 }
 
@@ -3406,6 +3429,8 @@ static void build(void)
 			add_item("Game sort", SORT_NAME[sort_get()], 4);   /* same setting as General Settings > Game list sort */
 			add_item("Shader", shader_label(), 5);
 			add_item("Boot logo", !logo_custom ? "Default" : access(LOGO_PPM, R_OK) ? "Custom (no image)" : "Custom", 3);
+			add_item("Boot animation", boot_anim_on ? "On" : "Off", 7);
+			add_item("Power-off animation", power_anim_on ? "On" : "Off", 8);
 		} else if (ctx == 2) {                       /* Connectivity */
 			int on = strcmp(wst, "off") && strcmp(wst, "nodev"), conn = !strcmp(wst, "connected");
 			add_item("Wi-Fi", !strcmp(wst, "nodev") ? "No chip found" : on ? "On" : "Off", 0);
@@ -4901,6 +4926,8 @@ static int ui_init(void)
 	density_load();
 	artstyle_load();
 	logo_load();
+	boot_anim_on = anim_load(BOOTANIM_FILE);
+	power_anim_on = anim_load(POWERANIM_FILE);
 	bake_font();
 	bake_icons();
 	bake_bg();
@@ -4924,7 +4951,7 @@ int main(void)
 
 	Uint32 prev = SDL_GetTicks();
 	float t = 0, fade = 1.f;
-	if (!mapping && boot_first()) { boot_begin(); fade = 0.f; }   /* first launch after power-on: play the boot-up animation */
+	if (!mapping && boot_first() && boot_anim_on) { boot_begin(); fade = 0.f; }   /* first launch after power-on: play the boot-up animation */
 	int quit = 0, last_sel = -1, last_scr = -1;
 	for (;;) {
 		SDL_Event e;
@@ -4973,7 +5000,7 @@ int main(void)
 			} else if (wpid) {
 				/* a Wi-Fi job is running: ignore buttons until it finishes */
 			} else if (confirm) {
-				if (act == A_OK) { if (confirm == 2) power_begin(now); else do_power(confirm); confirm = 0; }
+				if (act == A_OK) { if (confirm == 2 && power_anim_on) power_begin(now); else do_power(confirm); confirm = 0; }
 				else if (act == A_BACK) confirm = 0;
 			} else if (osk_active()) {
 				osk_input(act, rp);
