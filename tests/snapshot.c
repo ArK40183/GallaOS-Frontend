@@ -57,6 +57,7 @@ static void make_cover(const char *stem)
 
 int main(int argc, char **argv)
 {
+	cover_async = 0;   /* tests draw one frame per screen: decode covers inline instead of on the worker thread */
 	static const char *names[] = {
 		"Sonic Pocket Adventure (World).ngc", "Pac-Man (World).ngc", "Metal Slug 1st Mission (USA, Europe).ngc",
 		"Card Fighters' Clash - SNK Version (USA).ngc",
