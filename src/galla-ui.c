@@ -2703,9 +2703,8 @@ static void coreinst_remove(int i)
  * /usr/bin/galla-scraper, started in the background so the launcher stays usable; the page polls its status file. The
  * API key and the chosen systems are kept in ROMS:/galla/scraper.cfg, which the script reads. */
 
-static char kb_buf[120];                             /* the on-screen keyboard (rename, Wi-Fi password, SteamGridDB key) */
-static int kb_r, kb_c, kb_shift;
-static int pw_kb, kb_sym;                            /* Wi-Fi password entry (reuses the rename keyboard); symbol page */
+#include "galla-osk.h"                               /* OSK: the on-screen keyboard every text box uses (rename, Wi-Fi password, SteamGridDB key) */
+
 static char sc_key[96];
 static int sc_src;                                   /* 0 = SteamGridDB (needs the key), 1 = libretro thumbnail server (no key) */
 static const char *const SC_SRC_NAME[2] = { "SteamGridDB", "Libretro" };
@@ -2716,7 +2715,6 @@ static pid_t spid;                                   /* running galla-scraper (0
 static Uint32 sc_next;
 static char sc_state[12] = "idle", sc_cur[48];
 static int sc_done, sc_total, sc_saved, sc_missing;
-static int sc_kb;                                    /* the keyboard is open for the API key */
 
 static void sc_status_read(void)
 {
@@ -2879,12 +2877,18 @@ static void sc_source_cycle(void)
 	if (sc_save()) show_notice("Could not save", "the scraper settings", "Is the SD card", "mounted?");
 }
 
+static void sc_key_done(const char *text, void *ud)
+{
+	snprintf(sc_key, sizeof(sc_key), "%s", text);
+	if (sc_save()) show_notice("Could not save", "the API key", "Is the SD card", "mounted?");
+	if (scr == S_CFGPAGE && ctx == CFG_SCRAPER) { int keep = sel; build(); sel = keep < nitems ? keep : 0; }
+}
+
 static void sc_cfg_ok(int ref)
 {
 	if (ref == 5) { sc_source_cycle(); return; }
 	if (ref == 0 && !spid) {                             /* API key: open the keyboard */
-		snprintf(kb_buf, sizeof(kb_buf), "%s", sc_key);
-		kb_r = 1; kb_c = 0; kb_shift = 0; kb_sym = 0; sc_kb = 1;
+		osk_open(&(OskCfg){ .title = "SteamGridDB key", .hint = "API key", .text = sc_key, .maxlen = 80, .done = sc_key_done });
 	} else if (ref == 1) {
 		if (spid) return;
 		enter(S_SCRSYS, 0);
@@ -3977,13 +3981,10 @@ static void do_power(int what)
 /* ------------------------------------------------- Select menu (options for a game or folder) */
 
 enum { OPT_RENAME, OPT_SYSTEM, OPT_CORE, OPT_RESET, OPT_N };
-static int opt_open, opt_isdir, opt_sel, opt_kb, opt_dirty;
+static int opt_open, opt_isdir, opt_sel, opt_dirty;
 static char opt_path[PATH_MAX];
 
-/* rename keyboard */
-static const char *const KB_ROWS[5] = { "1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm._ ", "()&'!+,#:~" };
-static const char *const KB_SYM[5] = { "1234567890", "!@#$%^&*()", "-_=+[]{};:", "'\"<>,./?\\|", "`~ ()&#:!+" };
-static char pw_ssid[40];
+static char pw_ssid[40];                             /* network the Wi-Fi password is being typed for */
 
 static void opt_cur_name(char *out, size_t n)
 {
@@ -4002,7 +4003,7 @@ static void opt_cur_name(char *out, size_t n)
 static void opt_begin(const char *path, int isdir)
 {
 	snprintf(opt_path, sizeof(opt_path), "%s", path);
-	opt_isdir = isdir; opt_open = 1; opt_sel = 0; opt_kb = 0; opt_dirty = 0;
+	opt_isdir = isdir; opt_open = 1; opt_sel = 0; opt_dirty = 0;
 }
 
 static void select_options(void)
@@ -4019,7 +4020,7 @@ static void select_options(void)
 
 static void opt_close(void)
 {
-	opt_open = 0; opt_kb = 0;
+	opt_open = 0;
 	if (opt_dirty) {                                   /* re-sort everything once, not on every choice */
 		int keep = sel;
 		scan_roms();
@@ -4055,80 +4056,17 @@ static void opt_cycle(int row, int dir)
 	ovr_save();
 }
 
-static char kb_key(int r, int c)
+static void opt_rename_done(const char *text, void *ud)
 {
-	char ch = (pw_kb || sc_kb) && kb_sym ? KB_SYM[r][c] : KB_ROWS[r][c];
-	return (kb_shift && ch >= 'a' && ch <= 'z') ? (char)(ch - 32) : ch;
-}
-
-static void kb_type(char ch)
-{
-	size_t l = strlen(kb_buf);
-	if (l + 1 < sizeof(kb_buf) && l < (size_t)(pw_kb ? 63 : sc_kb ? 80 : 100)) { kb_buf[l] = ch; kb_buf[l + 1] = 0; }
-}
-static void kb_back(void) { size_t l = strlen(kb_buf); if (l) kb_buf[l - 1] = 0; }
-
-static void kb_done(void)
-{
-	if (sc_kb) {                                       /* SteamGridDB API key: keep it */
-		size_t kl = strlen(kb_buf);
-		while (kl && kb_buf[kl - 1] == ' ') kb_buf[--kl] = 0;
-		snprintf(sc_key, sizeof(sc_key), "%s", kb_buf);
-		sc_kb = 0;
-		memset(kb_buf, 0, sizeof(kb_buf));
-		if (sc_save()) show_notice("Could not save", "the API key", "Is the SD card", "mounted?");
-		if (scr == S_CFGPAGE && ctx == CFG_SCRAPER) { int keep = sel; build(); sel = keep < nitems ? keep : 0; }
-		return;
-	}
-	if (pw_kb) {                                       /* Wi-Fi password: join the network */
-		pw_kb = 0;
-		wifi_connect(pw_ssid, kb_buf);
-		memset(kb_buf, 0, sizeof(kb_buf));
-		return;
-	}
 	Ovr *o = ovr_get(opt_path, 1);
-	size_t l = strlen(kb_buf);
-	while (l && kb_buf[l - 1] == ' ') kb_buf[--l] = 0;
-	if (o) {
-		snprintf(o->name, sizeof(o->name), "%s", kb_buf);   /* empty = back to the automatic name */
-		opt_dirty = 1;
-		ovr_save();
-	}
-	opt_kb = 0;
-}
-
-static void kb_input(int act, int rp)
-{
-	if (rp >= 0 && rp == BTN_STA_CODE) { kb_done(); return; }
-	if (rp >= 0 && rp == BTN_SEL_CODE) { kb_shift ^= 1; return; }
-	if ((pw_kb || sc_kb) && rp >= 0 && rp == kmap[M_Y]) { kb_sym ^= 1; return; }
-	if (act == A_X) { kb_back(); return; }
-	if (act == A_BACK) { opt_kb = 0; if (pw_kb || sc_kb) { pw_kb = sc_kb = 0; memset(kb_buf, 0, sizeof(kb_buf)); } return; }
-	if (act == A_UP) {
-		if (kb_r == 5) kb_c = clampi(kb_c * 4 + 1, 0, 9);
-		kb_r = kb_r > 0 ? kb_r - 1 : 5;
-		if (kb_r == 5) kb_c = clampi(kb_c * 3 / 10, 0, 2);
-	} else if (act == A_DOWN) {
-		if (kb_r < 5) kb_r++; else kb_r = 0;
-		if (kb_r == 5) kb_c = clampi(kb_c * 3 / 10, 0, 2);
-		else if (kb_r == 0 && kb_c > 9) kb_c = 9;
-	} else if (act == A_LEFT) {
-		int w = kb_r == 5 ? 3 : 10;
-		kb_c = (kb_c + w - 1) % w;
-	} else if (act == A_RIGHT) {
-		int w = kb_r == 5 ? 3 : 10;
-		kb_c = (kb_c + 1) % w;
-	} else if (act == A_OK) {
-		if (kb_r < 5) kb_type(kb_key(kb_r, kb_c));
-		else if (kb_c == 0) kb_shift ^= 1;
-		else if (kb_c == 1) kb_back();
-		else kb_done();
-	}
+	if (!o) return;
+	snprintf(o->name, sizeof(o->name), "%s", text);      /* empty = back to the automatic name */
+	opt_dirty = 1;
+	ovr_save();
 }
 
 static void opt_input(int act, int rp)
 {
-	if (opt_kb) { kb_input(act, rp); return; }
 	if (act == A_UP) opt_sel = (opt_sel + OPT_N - 1) % OPT_N;
 	else if (act == A_DOWN) opt_sel = (opt_sel + 1) % OPT_N;
 	else if (act == A_LEFT) opt_cycle(opt_sel, -1);
@@ -4136,8 +4074,10 @@ static void opt_input(int act, int rp)
 	else if (act == A_BACK) opt_close();
 	else if (act == A_OK) {
 		if (opt_sel == OPT_RENAME) {
-			opt_cur_name(kb_buf, sizeof(kb_buf));
-			kb_r = 1; kb_c = 0; kb_shift = 1; opt_kb = 1;
+			char cur[PL];
+			opt_cur_name(cur, sizeof(cur));
+			osk_open(&(OskCfg){ .title = "Rename", .hint = opt_isdir ? "Folder name" : "Game title", .text = cur, .maxlen = 100,
+			                    .flags = OSK_AUTOCAP, .done = opt_rename_done });
 		} else if (opt_sel == OPT_RESET) {
 			Ovr *o = ovr_get(opt_path, 1);
 			if (o) { o->name[0] = o->sys[0] = o->core[0] = 0; opt_dirty = 1; ovr_save(); }
@@ -4197,48 +4137,18 @@ static void draw_options(void)
 	draw_hints(h, 2, (LW - hints_w(h, 2)) / 2, y + dh - 18);
 }
 
-static void draw_keyboard(void)
+/* A on a network: open ones join straight away, secured ones ask for the password first */
+static void wifi_pw_done(const char *text, void *ud)
 {
-	const int dw = 224, dh = 158, cw = 20, ch = 14;
-	int x = (LW - dw) / 2, y = (LH - dh) / 2;
-	int gx = x + (dw - 10 * cw) / 2, gy = y + 36;
-	char shown[PL], lab[2] = { 0, 0 };
-	size_t l = strlen(kb_buf);
-	const char *tail = kb_buf + (l > 30 ? l - 30 : 0);
-	static const char *const BTN[3] = { "SHIFT", "DEL", "DONE" };
-
-	rect_a(0, 0, LW, LH, K_BLACK, 200);
-	pshadow(x, y, dw, dh, 160);
-	pbox(x, y, dw, dh, K_REDD, K_WHITE);
-	text(sc_kb ? "SteamGridDB key" : pw_kb ? "Wi-Fi password" : "Rename", 1, K_WHITE, LW / 2, y + 7, T_C | T_BOLD, 255);
-	pbox(x + 8, y + 18, dw - 16, 14, K_BLACK, K_REDL);
-	snprintf(shown, sizeof(shown), "%s%s", tail, (SDL_GetTicks() / 400) & 1 ? "_" : " ");
-	text(shown, 1, K_WHITE, x + 12, y + 22, T_L, 255);
-	for (int r = 0; r < 5; r++)
-		for (int c = 0; c < 10; c++) {
-			int cx = gx + c * cw, cy = gy + r * (ch + 1), on = r == kb_r && c == kb_c;
-			rect(cx, cy, cw - 1, ch, on ? K_RED : K_REDM);
-			if (on) rect(cx, cy, cw - 1, 1, K_REDL);
-			lab[0] = kb_key(r, c);
-			if (lab[0] == ' ') text("SP", 1, K_WHITE, cx + (cw - 1) / 2, cy + 3, T_C | T_FLAT, 255);
-			else text(lab, 1, K_WHITE, cx + (cw - 1) / 2, cy + 3, T_C | T_FLAT, 255);
-		}
-	for (int b = 0; b < 3; b++) {
-		int bw = 10 * cw / 3, cx = gx + b * bw, cy = gy + 5 * (ch + 1), on = kb_r == 5 && kb_c == b;
-		rect(cx, cy, bw - 2, ch, on ? K_RED : K_REDM);
-		if (b == 0 && kb_shift) rect(cx, cy + ch - 2, bw - 2, 2, K_WHITE);
-		text(BTN[b], 1, K_WHITE, cx + (bw - 2) / 2, cy + 3, T_C | T_FLAT, 255);
-	}
-	text(pw_kb || sc_kb ? "SEL shift Y sym START ok X del" : "SEL shift  START done  X del", 1, K_DIM, LW / 2, y + dh - 11, T_C, 255);
+	wifi_connect(pw_ssid, text);
 }
 
-/* A on a network: open ones join straight away, secured ones ask for the password first */
 static void wifi_pick(int i)
 {
 	if (i < 0 || i >= nwnets) return;
 	snprintf(pw_ssid, sizeof(pw_ssid), "%s", wnets[i].ssid);
 	if (!wnets[i].secure) { wifi_connect(pw_ssid, ""); return; }
-	kb_buf[0] = 0; kb_r = 1; kb_c = 0; kb_shift = 0; kb_sym = 0; pw_kb = 1;
+	osk_open(&(OskCfg){ .title = "Wi-Fi password", .hint = pw_ssid, .maxlen = 63, .minlen = 8, .flags = OSK_PASSWORD, .done = wifi_pw_done });
 }
 
 static void wifi_cfg_ok(int ref)
@@ -4387,9 +4297,9 @@ static void draw_frame(float dt, float t, Uint32 now, float fade)
 		break;
 	}
 	}
-	if (opt_open) { draw_options(); if (opt_kb) draw_keyboard(); }
+	if (opt_open) draw_options();
 	if (confirm) draw_confirm();
-	if (pw_kb || sc_kb) draw_keyboard();
+	osk_draw();
 	if (wpid) draw_busy();
 	if (notice[0][0]) draw_notice();
 	if (update_dialog) draw_update_dialog();
@@ -4767,8 +4677,8 @@ int main(void)
 			} else if (confirm) {
 				if (act == A_OK) { do_power(confirm); confirm = 0; }
 				else if (act == A_BACK) confirm = 0;
-			} else if (pw_kb || sc_kb) {
-				kb_input(act, rp);
+			} else if (osk_active()) {
+				osk_input(act, rp);
 			} else if (opt_open) {
 				opt_input(act, rp);
 			} else if (scr == S_TESTER) {
