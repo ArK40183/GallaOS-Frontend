@@ -499,7 +499,7 @@ static int core_list(const char **out, int max)
 	int n = 0;
 	for (int y = 0; y < nsys; y++) {
 		int dup = 0;
-		if (!systems[y].core[0]) continue;   /* @name = launched by its own script (Dolphin): listed too, so it can be picked per game or folder */
+		if (!systems[y].core[0]) continue;   /* @name = launched by its own script (Keisho): listed too, so it can be picked per game or folder */
 		for (int i = 0; i < n; i++) if (!strcmp(out[i], systems[y].core)) dup = 1;
 		if (!dup && n < max) out[n++] = systems[y].core;
 	}
@@ -3188,7 +3188,7 @@ static const char *emu_core_name(const CoreRow *r)
 static void emu_value(int si, char *out, size_t n)
 {
 	int idx[16], cur, c = emu_choices(systems[si].dir, idx, 16, &cur);
-	if (!c) snprintf(out, n, "%s", systems[si].core[0] == '@' ? (!strcmp(systems[si].core, "@galla-keisho") ? "Keisho" : "Dolphin") : "No core");
+	if (!c) snprintf(out, n, "%s", systems[si].core[0] == '@' ? (!strcmp(systems[si].core, "@galla-keisho") ? "Keisho" : systems[si].core + 1) : "No core");
 	else if (cur < 0) snprintf(out, n, c > 1 ? "< None >" : "None");
 	else if (c > 1) snprintf(out, n, "< %s >", emu_core_name(&crow[idx[cur]]));
 	else snprintf(out, n, "%s", emu_core_name(&crow[idx[cur]]));
@@ -3344,7 +3344,7 @@ static void emu_open(int si)
 	load_corerows();
 	emu_choices(systems[si].dir, idx, 16, &cur);
 	if (!strcmp(systems[si].core, "@galla-keisho")) { show_notice(systems[si].name, "Runs in Keisho. Its menu:", "Menu + A in a game, or", "Applications > Keisho Setup"); return; }
-	if (systems[si].core[0] == '@') { show_notice(systems[si].name, "Runs in Dolphin. Map the", "pad in Applications >", "Dolphin Setup"); return; }
+	if (systems[si].core[0] == '@') { show_notice(systems[si].name, "Runs in its own", "emulator, which has no", "settings here"); return; }
 	if (cur < 0) { show_notice(systems[si].name, "No core installed", "Get one in Applications", "> Core Installer"); return; }
 	snprintf(copt_cname, sizeof(copt_cname), "%s", emu_core_name(&crow[idx[cur]]));
 	copt_load(crow[idx[cur]].file);
@@ -3571,8 +3571,7 @@ static void build(void)
 		add_item("Mupen64Plus-Next", "Nintendo 64 core", 0);
 		add_item("Flycast", "Dreamcast core", 0);
 		add_item("Geolith", "Neo Geo core", 0);
-		add_item("Dolphin", "Triforce emulator", 0);
-		add_item("Cage + Qt 6", "Dolphin window + UI", 0);
+		add_item("Dolphin", "Triforce core", 0);
 		add_item("Keisho", "Sega Model 1/2/3", 0);
 		add_item("SDL3", "Keisho graphics", 0);
 		snprintf(buf, sizeof(buf), "%d.%d.%d", v.major, v.minor, v.patch);
@@ -4564,7 +4563,7 @@ static void draw_options(void)
 		snprintf(val[OPT_SYSTEM], PL, "Auto: %s", systems[y2].tag);
 	}
 	if (o && o->core[0]) {
-		if (!strcmp(o->core, "@galla-triforce")) snprintf(val[OPT_CORE], PL, "Dolphin");
+		if (!strcmp(o->core, "@galla-triforce")) snprintf(val[OPT_CORE], PL, "Dolphin");   /* picked before Dolphin became a core: galla-session runs it as dolphin_libretro.so */
 		else if (!strcmp(o->core, "@galla-keisho")) snprintf(val[OPT_CORE], PL, "Keisho");
 		else {
 			snprintf(val[OPT_CORE], PL, "%s", o->core);
