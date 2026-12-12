@@ -129,6 +129,15 @@ int main(int argc, char **argv)
 	snap("update_available_prerelease", 12); update_dialog = 0;
 	update_dialog = 3; snap("update_none", 12); update_dialog = 0;
 	scr = S_CONFIG; enter(S_CFGPAGE, 3); snap("cfgpage", 12);
+	/* Customisation: boot / power-off animation switches (default On, saved as On/Off) */
+	remove(BOOTANIM_FILE); remove(POWERANIM_FILE);
+	scr = S_CONFIG; sp = 1; enter(S_CFGPAGE, 1); sel = nitems - 2; snap("customisation_anim_on", 12);
+	custom_step(7, 1); custom_step(8, 1); build(); sel = nitems - 2; snap("customisation_anim_off", 12);
+	{ char v[16]; int ok = !read_file(BOOTANIM_FILE, v, sizeof(v)) && !strncmp(v, "Off", 3) && !anim_load(BOOTANIM_FILE) && !anim_load(POWERANIM_FILE) && !boot_anim_on && !power_anim_on;
+	  custom_step(7, 1); ok = ok && anim_load(BOOTANIM_FILE) && boot_anim_on && !anim_load(POWERANIM_FILE);
+	  fprintf(stderr, "anim settings: %s\n", ok ? "ok" : "FAILED"); if (!ok) return 1; }
+	custom_step(7, 1); custom_step(8, 1); custom_step(8, 1); remove(BOOTANIM_FILE); remove(POWERANIM_FILE); boot_anim_on = power_anim_on = 1;
+	scr = S_CONFIG; sp = 0; sel = 0;
 	snprintf(wst, sizeof(wst), "connected"); snprintf(wssid, sizeof(wssid), "HomeNet"); snprintf(wip, sizeof(wip), "192.168.1.42");
 	scr = S_CONFIG; sp = 1; enter(S_CFGPAGE, 2); snap("wifi_page", 12);
 	nwnets = 3;
