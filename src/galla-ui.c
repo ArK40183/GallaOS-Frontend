@@ -3369,7 +3369,6 @@ static void build(void)
 		add_item("Lead Developer", "Narceja", 0);
 		add_item("GallaOS", GALLA_VERSION, 0);
 		add_item("Layout from", "MustardOS", 0);
-		add_item("Input & audio ref", "RG OS", 0);
 		add_item("Kernel port", "beebono", 0);
 		add_item("Emulation", "RetroArch", 0);
 		add_item("Graphics", "SDL2, Mesa", 0);
