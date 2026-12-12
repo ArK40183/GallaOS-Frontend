@@ -1122,6 +1122,26 @@ static long playtime_for(const char *path)
 	return secs;
 }
 
+/* every game's time added up, including games no longer on the card */
+static long playtime_total(void)
+{
+	char l[PL + 32];
+	long secs = 0;
+	FILE *f = fopen(TIME_FILE, "r");
+	if (!f) return 0;
+	while (fgets(l, sizeof(l), f))
+		if (strchr(l, '\t')) secs += atol(l);
+	fclose(f);
+	return secs;
+}
+
+static void format_playtime(long secs, char *out, size_t n)
+{
+	if (secs < 60) snprintf(out, n, "<1m");
+	else if (secs < 3600) snprintf(out, n, "%ldm", secs / 60);
+	else snprintf(out, n, "%ldh %ldm", secs / 3600, secs / 60 % 60);
+}
+
 /* ------------------------------------------------------- render helpers */
 
 static SDL_Window *win;
@@ -3207,14 +3227,25 @@ static void build(void)
 			snprintf(buf, sizeof(buf), "%d play%s", atoi(l[i]), atoi(l[i]) == 1 ? "" : "s");
 			long secs = playtime_for(t + 1);
 			if (secs > 0) {
+				char tm[32];
+				format_playtime(secs, tm, sizeof(tm));
 				size_t len = strlen(buf);
-				if (secs < 60) snprintf(buf + len, sizeof(buf) - len, " - <1m");
-				else if (secs < 3600) snprintf(buf + len, sizeof(buf) - len, " - %ldm", secs / 60);
-				else snprintf(buf + len, sizeof(buf) - len, " - %ldh %ldm", secs / 3600, secs / 60 % 60);
+				snprintf(buf + len, sizeof(buf) - len, " - %s", tm);
 			}
 			add_item(games[gi].title, buf, atoi(l[i]));
 		}
 		if (nitems > 1) qsort(items, nitems, sizeof(Item), cmp_item_count);
+		long total = playtime_total();
+		if (total > 0) {                              /* added last, then moved above the sorted games */
+			int before = nitems;
+			format_playtime(total, buf, sizeof(buf));
+			add_item("Total play time", buf, 0);
+			if (nitems > before && before > 0) {
+				Item row = items[before];
+				memmove(items + 1, items, (size_t)before * sizeof(Item));
+				items[0] = row;
+			}
+		}
 		break;
 	}
 	case S_SHOTS: {
