@@ -2100,14 +2100,15 @@ static void timeout_cycle(void)
 	if ((f = fopen(TIMEOUT_FILE, "w"))) { fprintf(f, "%d\n", timeout_s); fclose(f); }
 }
 
-static void timeout_label(char *out, size_t n)
+static void secs_label(int t, char *out, size_t n)
 {
-	int t = timeout_get();
 	if (!t) snprintf(out, n, "Never");
 	else if (t < 60) snprintf(out, n, "%d seconds", t);
 	else if (t % 60 == 0) snprintf(out, n, "%d minute%s", t / 60, t == 60 ? "" : "s");
 	else snprintf(out, n, "%d min %d sec", t / 60, t % 60);
 }
+
+static void timeout_label(char *out, size_t n) { secs_label(timeout_get(), out, n); }
 
 static void backlight_write(long v)
 {
@@ -2135,6 +2136,46 @@ static void screen_wake(void)
 {
 	asleep = 0;
 	if (bl_saved >= 0) { backlight_write(bl_saved); bl_saved = -1; }
+}
+
+/* Configuration > Power > Auto-sleep after idle: after this long without a button press (in the launcher or in a
+ * game) the galla-power daemon runs the same sleep as a power-button tap. Saved as seconds in ROMS:/galla/autosleep;
+ * 0 / missing = Never (the default). The daemon reads the file again after every button press, so a change applies
+ * at once. Values under AUTOSLEEP_MIN count as Never there too. Not cached: the file is the one source of truth. */
+#define AUTOSLEEP_FILE GALLA_DIR "/autosleep"
+static const int AUTOSLEEP_STEP[] = { 0, 60, 120, 300, 600, 900, 1800 };
+#define NAUTOSLEEP ((int)(sizeof(AUTOSLEEP_STEP) / sizeof(AUTOSLEEP_STEP[0])))
+#define AUTOSLEEP_MIN 10
+
+static int autosleep_get(void)
+{
+	char v[16];
+	int t = !read_file(AUTOSLEEP_FILE, v, sizeof(v)) ? atoi(v) : 0;
+	return (t < AUTOSLEEP_MIN || t > TIMEOUT_MAX) ? 0 : t;
+}
+
+/* next (dir > 0) or previous preset, wrapping through Never; a hand-edited value in between moves to its neighbour */
+static void autosleep_step(int dir)
+{
+	int i, cur = autosleep_get(), v = 0;
+	FILE *f;
+	if (dir > 0) {
+		for (i = 0; i < NAUTOSLEEP && AUTOSLEEP_STEP[i] <= cur; i++) ;
+		v = i < NAUTOSLEEP ? AUTOSLEEP_STEP[i] : 0;
+	} else {
+		if (cur == 0) v = AUTOSLEEP_STEP[NAUTOSLEEP - 1];
+		else for (i = NAUTOSLEEP - 1; i >= 0; i--) if (AUTOSLEEP_STEP[i] < cur) { v = AUTOSLEEP_STEP[i]; break; }
+	}
+	if ((f = fopen(AUTOSLEEP_FILE, "w"))) { fprintf(f, "%d\n", v); fclose(f); }
+}
+
+static void autosleep_label(char *out, size_t n) { secs_label(autosleep_get(), out, n); }
+
+/* one Power row: 0 power button, 1 auto-sleep after idle. dir: +1 = A / Right, -1 = Left */
+static void power_change(int ref, int dir)
+{
+	if (ref == 1) autosleep_step(dir);
+	else powerbtn_toggle();
 }
 
 /* show the number beside the battery icon; saved as "1"/"0" in ROMS:/galla/battpct, on by default */
@@ -3511,6 +3552,8 @@ static void build(void)
 			}
 		} else if (ctx == 4) {                       /* Power */
 			add_item("Power button", powerbtn_on() ? "Sleep" : "Off", 0);
+			autosleep_label(buf, sizeof(buf));
+			add_item("Auto-sleep after idle", buf, 1);
 		}
 		break;
 	case S_SCRSYS:
@@ -4557,7 +4600,7 @@ static void handle_ok(int *quit)
 		break;
 	case S_CFGPAGE:
 		if (ctx == 3 && nitems) { emu_open(items[sel].ref); break; }
-		if (ctx == 4 && nitems) { int keep = sel; powerbtn_toggle(); build(); sel = keep < nitems ? keep : 0; break; }
+		if (ctx == 4 && nitems) { int keep = sel; power_change(items[sel].ref, 1); build(); sel = keep < nitems ? keep : 0; break; }
 		if (ctx == 2 && nitems) { wifi_cfg_ok(items[sel].ref); break; }
 		if (ctx == CFG_BT && nitems) { bt_cfg_ok(items[sel].ref); break; }
 		if (ctx == CFG_SCRAPER && nitems) { int keep = sel; sc_cfg_ok(items[sel].ref); if (scr == S_CFGPAGE) { build(); sel = keep < nitems ? keep : 0; } break; }
@@ -5246,7 +5289,7 @@ int main(void)
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx <= 1) settings_adjust(act == A_RIGHT ? 1 : -1);
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx == CFG_SCRAPER && nitems && items[sel].ref == 5) { int keep = sel; sc_source_cycle(act == A_LEFT ? -1 : 1); build(); sel = keep < nitems ? keep : 0; }
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx == 3) emu_adjust(act == A_RIGHT ? 1 : -1);
-				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx == 4 && nitems) { int keep = sel; powerbtn_toggle(); build(); sel = keep < nitems ? keep : 0; }
+				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_CFGPAGE && ctx == 4 && nitems) { int keep = sel; power_change(items[sel].ref, act == A_RIGHT ? 1 : -1); build(); sel = keep < nitems ? keep : 0; }
 				else if ((act == A_LEFT || act == A_RIGHT) && scr == S_COREOPTS) copt_adjust(act == A_RIGHT ? 1 : -1);
 				else if (act == A_X && scr == S_COREOPTS) copt_reset();
 				else if (act == A_LEFT && nitems) sel = (int)fmaxf(0, sel - (LIST_VIS - 1));
