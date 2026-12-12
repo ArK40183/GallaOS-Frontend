@@ -972,6 +972,7 @@ static void mapper_press(int code)
 		input_map_save();
 		memset(held, 0, sizeof(held));
 		rep_dir = A_NONE;
+		actq_clear();
 	}
 }
 
@@ -1008,6 +1009,20 @@ static int code_to_action(int code)
 
 static Uint32 last_input;                             /* time of the last button press of any kind (screen timeout) */
 
+/* Presses wait here until the main loop takes them, one per frame. Without it only the first press of a frame counted, so
+ * two quick d-pad taps landing in the same frame (a slow redraw, a fast thumb) lost the second one. */
+#define ACTQ_N 16
+static int actq[ACTQ_N], actq_head, actq_len;
+static void actq_push(int a) { if (actq_len < ACTQ_N) { actq[(actq_head + actq_len) % ACTQ_N] = a; actq_len++; } }
+static int actq_pop(void)
+{
+	int a;
+	if (!actq_len) return A_NONE;
+	a = actq[actq_head]; actq_head = (actq_head + 1) % ACTQ_N; actq_len--;
+	return a;
+}
+static void actq_clear(void) { actq_head = actq_len = 0; }
+
 /* one key press/release (real or virtual): updates held[], auto-repeat state and the action to return */
 static void key_event(int code, int value, Uint32 now, int *act)
 {
@@ -1018,7 +1033,8 @@ static void key_event(int code, int value, Uint32 now, int *act)
 		return;
 	}
 	int a = code_to_action(code);
-	if (a != A_NONE && *act == A_NONE) *act = a;
+	(void)act;
+	if (a != A_NONE) actq_push(a);
 	if (a >= A_LEFT && a <= A_DOWN) {
 		rep_dir = a; rep_code = code;
 		rep_next = now + 380;
@@ -1086,6 +1102,7 @@ static int poll_input(Uint32 now)
 		last_sync = now;
 		sync_keys(now, &act);
 	}
+	act = actq_pop();
 	if (act == A_NONE && rep_dir != A_NONE && now >= rep_next) {
 		act = rep_dir;
 		rep_next = now + 75;
@@ -4714,7 +4731,7 @@ int main(void)
 			}
 			raw_press = -1;
 			if (asleep) {
-				if (last_input != slept_mark) { screen_wake(); rep_dir = A_NONE; }   /* the waking press is swallowed */
+				if (last_input != slept_mark) { screen_wake(); rep_dir = A_NONE; actq_clear(); }   /* the waking press is swallowed */
 				act = A_NONE; rp = -1;
 			} else if (timeout_get() && !mapping && scr != S_TESTER && now - last_input >= (Uint32)timeout_get() * 1000u) {
 				screen_sleep(last_input);
