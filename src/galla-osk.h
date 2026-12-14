@@ -214,6 +214,14 @@ static void osk_sym_press(void)
 	osk_autocap();
 }
 
+/* length of what Done would hand over: a name loses its trailing spaces, a password keeps them */
+static int osk_out_len(void)
+{
+	int l = (int)strlen(osk.buf);
+	if (!(osk.flags & OSK_PASSWORD)) while (l && osk.buf[l - 1] == ' ') l--;
+	return l;
+}
+
 static void osk_commit(void)
 {
 	char out[OSK_MAX];
@@ -335,7 +343,7 @@ static void osk_draw_key(int gx, int gy, int r, int c, Uint32 now)
 	int on = r == osk.r && c == osk.c;
 	int flash = osk.fr == r && osk.fc == c && now - osk.flash_t < 110;
 	int act = r == 4;
-	int ready = (int)strlen(osk.buf) >= osk.minlen;
+	int ready = osk_out_len() >= osk.minlen;   /* same test as osk_commit(), so DONE never looks live when it would refuse */
 	Col fill = act ? K_REDD : K_PANEL, ink = K_DIM;
 
 	if (act && c == OSK_DONE) { fill = ready ? K_REDM : K_PANEL; if (!ready) ink = K_MUTE; }
@@ -392,7 +400,7 @@ static void osk_draw(void)
 	rect(0, y0 + 1, LW, 1, K_REDD);
 
 	/* title, hint and counter */
-	int len = (int)strlen(osk.buf), short_ = len < osk.minlen;
+	int len = (int)strlen(osk.buf), short_ = osk_out_len() < osk.minlen;
 	char tmp[64], cnt[32];
 	text(osk.title, 1, K_WHITE, gx + 1, y0 + 7, T_L | T_BOLD, 255);
 	if (osk.hint[0]) {
