@@ -3685,7 +3685,10 @@ static void build(void)
 	case S_SCRSYS:
 		add_item("All systems", sc_all ? FAV_STAR : "", -1);
 		for (int i = 0; i < nsys; i++) {
+			int has = 0;
 			if (i == unk_sys) continue;
+			for (int g = 0; g < ngames && !has; g++) has = games[g].sys == i;
+			if (!has && !(!sc_all && sc_on[i])) continue;   /* only systems with games; a system already picked stays so it can be unpicked */
 			add_item(systems[i].name, !sc_all && sc_on[i] ? FAV_STAR : "", i);
 		}
 		break;
