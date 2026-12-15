@@ -2662,7 +2662,7 @@ static int coreinst_run(const char *cmd, const char *a, const char *b)
 
 /* ------------------------------------------------------------ Wi-Fi (Configuration > Connectivity) */
 
-enum { WK_NONE, WK_SCAN, WK_CONNECT, WK_ON, WK_OFF, WK_FORGET, WK_CORE,
+enum { WK_NONE, WK_SCAN, WK_CONNECT, WK_ON, WK_OFF, WK_FORGET, WK_CORE, WK_TEST,
        WK_BTON, WK_BTOFF, WK_BTSCAN, WK_BTLIST, WK_BTPAIR, WK_BTCONN, WK_BTDISC, WK_BTFORGET };
 #define WK_IS_BT(k) ((k) >= WK_BTON)
 typedef struct { char ssid[40]; int sig, secure; } WNet;
@@ -2924,6 +2924,13 @@ static void wifi_reap(void)
 		else if (st == 5) show_notice("Download failed", "No connection, or the", "core is not on the", "libretro buildbot");
 		else show_notice("Download failed", wcore, "Bad file or card full?", "");
 		if (scr == S_COREINST) { int keep = sel; load_corerows(); build(); sel = keep < nitems ? keep : 0; }
+	} else if (wkind == WK_TEST) {
+		if (!st) show_notice("Wi-Fi test", "Connection is working", "Router, internet and", "DNS all reachable");
+		else if (st == 2) show_notice("Wi-Fi test", "Not connected to a", "network. Use Join", "network first");
+		else if (st == 3) show_notice("Wi-Fi test", "Router not reachable", "Move closer or check", "the router");
+		else if (st == 4) show_notice("Wi-Fi test", "Connected, but no", "internet. Check the", "router's uplink");
+		else if (st == 5) show_notice("Wi-Fi test", "Internet reachable but", "DNS lookup failed", "Check router DNS");
+		else show_notice("Wi-Fi test", "Wi-Fi is off or no", "chip was found", "");
 	} else if (wkind == WK_ON && st) {
 		show_notice("Wi-Fi", "No Wi-Fi chip found", "or its driver did not", "load");
 	}
@@ -3627,6 +3634,7 @@ static void build(void)
 			if (conn && wip[0]) add_item("IP address", wip, 4);
 			add_item("Join network", "", 2);
 			add_item("Forget network", "", 3);
+			add_item("Test connection", "", 9);
 			add_item("SSH", !strcmp(sshst, "on") ? "On" : "Off", 5);
 			if (!strcmp(sshst, "on")) {
 				if (conn && sship[0]) { snprintf(buf, sizeof(buf), "root@%s", sship); add_item("SSH login", buf, 8); }
@@ -4416,7 +4424,7 @@ static void draw_busy(void)
 {
 	const int dw = 168, dh = 56;
 	int x = (LW - dw) / 2, y = (LH - dh) / 2 - 6, dots = (int)((SDL_GetTicks() / 400) % 4);
-	static const char *const MSG[] = { "", "Scanning", "Connecting", "Turning Wi-Fi on", "Turning Wi-Fi off", "Forgetting network", "Downloading core",
+	static const char *const MSG[] = { "", "Scanning", "Connecting", "Turning Wi-Fi on", "Turning Wi-Fi off", "Forgetting network", "Downloading core", "Testing connection",
 		"Turning Bluetooth on", "Turning Bluetooth off", "Looking for devices", "Loading devices", "Pairing", "Connecting", "Disconnecting", "Forgetting device" };
 	char b[48];
 	rect_a(0, 0, LW, LH, K_BLACK, 170);
@@ -4642,6 +4650,10 @@ static void wifi_cfg_ok(int ref)
 		enter(S_WIFI, 0);
 		wifi_spawn(WK_SCAN, "scan");
 	} else if (ref == 3) wifi_spawn(WK_FORGET, "forget");
+	else if (ref == 9) {
+		if (!on) { show_notice("Wi-Fi", "Turn Wi-Fi on first", "", ""); return; }
+		wifi_spawn(WK_TEST, "test");
+	}
 	else if (ref == 5) ssh_toggle();
 	else if (ref == 6) ssh_set_password();
 	else if (ref == 8) show_notice("SSH", "Log in as root on", "port 22 with the", "password you set");
