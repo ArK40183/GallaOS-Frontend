@@ -1,9 +1,9 @@
 /* Renders the Shutdown flow (main menu -> Shutdown -> confirm -> power-off animation) to an MP4 at 60 fps,
  * through the same draw code the device runs.   usage: power_video <out.mp4> [pixels, default 960]
  * Needs ffmpeg. do_power() is never called here: the sequence just reports that it has finished. */
-#define main mustard_main
+#define main xenon_main
 #define CANVAS_SYNC() mock_copy_to_surface(canvas)
-#include "../src/mustard-ui.c"
+#include "../src/xenon-ui.c"
 #undef main
 #include <sys/stat.h>
 
