@@ -1,5 +1,5 @@
 /*
- * mustard-osk.h - OSK, the Mustard on-screen keyboard.
+ * xenon-osk.h - OSK, the Xenon on-screen keyboard.
  *
  * One keyboard for every text box in the launcher. A screen that needs text fills an OskCfg and calls osk_open();
  * the main loop sends it every action while osk_active() and calls osk_draw() last in the frame. Nothing else
@@ -19,11 +19,11 @@
  *     Start  done                        L1/R1  caret left / right
  *     R2     show / hide the text (password fields only)
  *
- * This header is included by mustard-ui.c after the drawing helpers (rect, pbox, text, K_* ...) and the button map, and
+ * This header is included by xenon-ui.c after the drawing helpers (rect, pbox, text, K_* ...) and the button map, and
  * relies on them; it is not a standalone translation unit.
  */
-#ifndef MUSTARD_OSK_H
-#define MUSTARD_OSK_H
+#ifndef XENON_OSK_H
+#define XENON_OSK_H
 
 #define OSK_UNUSED __attribute__((unused))
 
@@ -447,4 +447,4 @@ static void osk_draw(void)
 	draw_hints(h, 5, (LW - hints_w(h, 5)) / 2, y0 + OSK_DH - 16);
 }
 
-#endif /* MUSTARD_OSK_H */
+#endif /* XENON_OSK_H */
