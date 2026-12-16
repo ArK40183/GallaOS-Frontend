@@ -1,9 +1,9 @@
 /* Renders every launcher screen to PPM using the SDL stand-in in mock/.
  *   ./run.sh <outdir>
  * The launcher source is #included so the harness can poke its state directly. */
-#define main mustard_main
+#define main xenon_main
 #define SSH_BIN "/tmp/galla-test-ssh"   /* stub below: the real helper only exists on the device */
-#include "../src/mustard-ui.c"
+#include "../src/xenon-ui.c"
 #undef main
 #include <sys/stat.h>
 
