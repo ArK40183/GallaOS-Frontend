@@ -131,16 +131,16 @@ int main(int argc, char **argv)
 	snap("update_available_prerelease", 12); update_dialog = 0;
 	update_dialog = 3; snap("update_none", 12); update_dialog = 0;
 	scr = S_CONFIG; enter(S_CFGPAGE, 3); snap("cfgpage", 12);
-	/* Emulators > Core loader: the first row; either arrow switches RetroArch <-> Relish, saved in ROMS:/galla/loader (galla-session reads it) */
-	unlink(GALLA_DIR "/loader"); loader_relish = -1;
+	/* Emulators > Core loader: the first row; either arrow switches RetroArch <-> Gallium, saved in ROMS:/galla/loader (galla-session reads it) */
+	unlink(GALLA_DIR "/loader"); loader_gallium = -1;
 	scr = S_CONFIG; sp = 1; enter(S_CFGPAGE, 3); sel = 0;
-	if (strcmp(items[0].label, "Core loader") || items[0].ref != EMU_LOADER_REF || loader_is_relish()) { puts("loader: FAIL first row / default"); return 1; }
-	emu_adjust(1); snap("emulators_relish", 12);
+	if (strcmp(items[0].label, "Core loader") || items[0].ref != EMU_LOADER_REF || loader_is_gallium()) { puts("loader: FAIL first row / default"); return 1; }
+	emu_adjust(1); snap("emulators_gallium", 12);
 	{ char v[16] = ""; read_file(GALLA_DIR "/loader", v, sizeof(v)); v[strcspn(v, "\r\n")] = 0;
-	  if (!strcmp(v, "relish") && loader_is_relish() && sel == 0) puts("loader: relish ok"); else { printf("loader: FAIL (%s)\n", v); return 1; } }
+	  if (!strcmp(v, "gallium") && loader_is_gallium() && sel == 0) puts("loader: gallium ok"); else { printf("loader: FAIL (%s)\n", v); return 1; } }
 	emu_open(EMU_LOADER_REF);                          /* A on the row switches it back */
 	{ char v[16] = ""; read_file(GALLA_DIR "/loader", v, sizeof(v)); v[strcspn(v, "\r\n")] = 0;
-	  if (!strcmp(v, "retroarch") && !loader_is_relish()) puts("loader: retroarch ok"); else { printf("loader: FAIL back (%s)\n", v); return 1; } }
+	  if (!strcmp(v, "retroarch") && !loader_is_gallium()) puts("loader: retroarch ok"); else { printf("loader: FAIL back (%s)\n", v); return 1; } }
 	/* Configuration > Power: the power button sleeps by default, and can be switched off (the galla-power daemon reads the file) */
 	unlink(GALLA_DIR "/powerbtn");
 	scr = S_CONFIG; sp = 1; enter(S_CFGPAGE, 4); snap("power_page_sleep", 12);
