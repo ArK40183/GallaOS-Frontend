@@ -2,8 +2,8 @@
  * full nearest-neighbour upscale of the canvas, across animation, screen changes and a forced refresh.
  * Uses a fake framebuffer (with an odd stride and centring offsets) instead of /dev/fb0.
  *   gcc ... fbtest.c mock/sdl_mock.c -lm && ./a.out */
-#define main galla_main
-#include "../src/galla-ui.c"
+#define main mustard_main
+#include "../src/mustard-ui.c"
 #undef main
 
 static int fails, frames, rows_changed, rows_total;

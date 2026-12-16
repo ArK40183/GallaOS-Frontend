@@ -1,9 +1,9 @@
 /* Renders every launcher screen to PPM using the SDL stand-in in mock/.
  *   ./run.sh <outdir>
  * The launcher source is #included so the harness can poke its state directly. */
-#define main galla_main
+#define main mustard_main
 #define SSH_BIN "/tmp/galla-test-ssh"   /* stub below: the real helper only exists on the device */
-#include "../src/galla-ui.c"
+#include "../src/mustard-ui.c"
 #undef main
 #include <sys/stat.h>
 

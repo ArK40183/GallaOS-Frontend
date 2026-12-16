@@ -1,7 +1,7 @@
-/* Logic tests for the on-screen keyboard (src/galla-osk.h): editing, caret, shift, limits, callbacks.
+/* Logic tests for the on-screen keyboard (src/mustard-osk.h): editing, caret, shift, limits, callbacks.
  * Like snapshot.c it #includes the launcher so it can drive the real keyboard through its real input path. */
-#define main galla_main
-#include "../src/galla-ui.c"
+#define main mustard_main
+#include "../src/mustard-ui.c"
 #undef main
 
 static int fails, checks;

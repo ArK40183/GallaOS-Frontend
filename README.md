@@ -1,26 +1,26 @@
-# GallaOS Frontend
+# Mustard
 
-Standalone source repository for the GallaOS SDL2 launcher.
+Mustard is the SDL2 launcher (frontend) of GallaOS. This is its standalone source repository.
 
 ## Build
 
 The launcher is built by the GallaOS Buildroot package. It requires SDL2 and SDL2_image.
 The GallaOS build fetches this repository as a Buildroot Git package and compiles
-`src/galla-ui.c` for the target device.
+`src/mustard-ui.c` for the target device.
 
 ## Contents
 
-- `src/galla-ui.c` — launcher implementation
-- `src/galla-icons.h` — icon definitions
-- `src/galla-pixel.h` — shared pixel font
-- `src/galla-osk.h` — OSK, the on-screen keyboard used by every text box (see below)
+- `src/mustard-ui.c` — launcher implementation
+- `src/mustard-icons.h` — icon definitions
+- `src/mustard-pixel.h` — shared pixel font
+- `src/mustard-osk.h` — OSK, the on-screen keyboard used by every text box (see below)
 - `tests/` — host-side tests and SDL mocks
 - `tools/` — frontend asset tooling
 
 ## OSK (on-screen keyboard)
 
 Every text box in the launcher (game/folder rename, Wi-Fi password, SteamGridDB key) goes through one
-keyboard, `src/galla-osk.h`. It is a sheet docked to the bottom of the canvas, drawn with the launcher's
+keyboard, `src/mustard-osk.h`. It is a sheet docked to the bottom of the canvas, drawn with the launcher's
 own palette so all colour themes apply. A screen opens it with a config struct and gets the text back in a
 callback; the main loop routes input to it while `osk_active()` and draws it last with `osk_draw()`.
 

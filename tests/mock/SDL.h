@@ -1,4 +1,4 @@
-/* Minimal software stand-in for the slice of SDL2 galla-ui uses, so the
+/* Minimal software stand-in for the slice of SDL2 Mustard uses, so the
  * launcher can be compiled and screenshotted on a PC without SDL installed.
  * Not a general SDL replacement. */
 #ifndef MOCK_SDL_H

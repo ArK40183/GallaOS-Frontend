@@ -1,6 +1,6 @@
 /* Cover loading must not block the draw path: load_cover() returns at once, the worker decodes, cover_poll() collects. */
-#define main galla_main
-#include "../src/galla-ui.c"
+#define main mustard_main
+#include "../src/mustard-ui.c"
 #undef main
 #include <sys/stat.h>
 

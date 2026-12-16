@@ -1,12 +1,12 @@
 /*
- * galla-icons.h - procedural line icons for the Galla launcher.
+ * mustard-icons.h - procedural line icons for the Mustard launcher.
  *
  * Icons are described as stroked polylines in a unit square and rasterised
  * with an anti-aliased distance field, so no image assets or SVG support are
  * needed on the target. Pure C: no SDL here (also lets it be tested on a PC).
  */
-#ifndef GALLA_ICONS_H
-#define GALLA_ICONS_H
+#ifndef MUSTARD_ICONS_H
+#define MUSTARD_ICONS_H
 
 #include <math.h>
 #include <string.h>
