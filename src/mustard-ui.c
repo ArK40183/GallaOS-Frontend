@@ -3192,6 +3192,28 @@ static const char *emu_core_name(const CoreRow *r)
 	return n;
 }
 
+/* The first row of the page: which loader runs the cores, RetroArch (default) or Relish, GallaOS' own small libretro
+ * loader. Saved as "retroarch" / "relish" in ROMS:/galla/loader; galla-session reads it at every launch. */
+#define LOADER_FILE    GALLA_DIR "/loader"
+#define EMU_LOADER_REF 1000                           /* the row's ref: above every system index */
+static int loader_relish = -1;                        /* -1 = not loaded yet */
+
+static int loader_is_relish(void)
+{
+	if (loader_relish < 0) {
+		char v[16];
+		loader_relish = !read_file(LOADER_FILE, v, sizeof(v)) && !strncmp(v, "relish", 6);
+	}
+	return loader_relish;
+}
+
+static void loader_toggle(void)
+{
+	FILE *f;
+	loader_relish = !loader_is_relish();
+	if ((f = fopen(LOADER_FILE, "w"))) { fputs(loader_relish ? "relish\n" : "retroarch\n", f); fclose(f); }
+}
+
 static void emu_value(int si, char *out, size_t n)
 {
 	int idx[16], cur, c = emu_choices(systems[si].dir, idx, 16, &cur);
@@ -3205,6 +3227,12 @@ static void emu_adjust(int dir)
 {
 	int idx[16], cur, c, keep = sel;
 	if (scr != S_CFGPAGE || ctx != 3 || !nitems) return;
+	if (items[sel].ref == EMU_LOADER_REF) {           /* Core loader: either arrow (or A) switches it */
+		loader_toggle();
+		build();
+		sel = keep < nitems ? keep : 0;
+		return;
+	}
 	c = emu_choices(systems[items[sel].ref].dir, idx, 16, &cur);
 	if (c > 1) {
 		const CoreRow *r = &crow[idx[cur < 0 ? 0 : (cur + dir + c) % c]];
@@ -3348,6 +3376,7 @@ static void copt_reset(void)
 static void emu_open(int si)
 {
 	int idx[16], cur;
+	if (si == EMU_LOADER_REF) { emu_adjust(1); return; }
 	load_corerows();
 	emu_choices(systems[si].dir, idx, 16, &cur);
 	if (systems[si].core[0] == '@') { show_notice(systems[si].name, "Runs in its own", "emulator, which has no", "settings here"); return; }
@@ -3668,6 +3697,7 @@ static void build(void)
 				if (spid && sc_cur[0]) add_item("Game", sc_cur, 4);
 			}
 		} else if (ctx == 3) {                       /* Emulators: every supported system and the core it runs */
+			add_item("Core loader", loader_is_relish() ? "< Relish >" : "< RetroArch >", EMU_LOADER_REF);
 			load_corerows();
 			for (int i = 0; i < nsys; i++) {
 				if (i == unk_sys) continue;
