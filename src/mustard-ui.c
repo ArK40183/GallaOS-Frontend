@@ -3192,26 +3192,26 @@ static const char *emu_core_name(const CoreRow *r)
 	return n;
 }
 
-/* The first row of the page: which loader runs the cores, RetroArch (default) or Relish, GallaOS' own small libretro
- * loader. Saved as "retroarch" / "relish" in ROMS:/galla/loader; galla-session reads it at every launch. */
+/* The first row of the page: which loader runs the cores, RetroArch (default) or Gallium, GallaOS' own small libretro
+ * loader. Saved as "retroarch" / "gallium" in ROMS:/galla/loader; galla-session reads it at every launch. */
 #define LOADER_FILE    GALLA_DIR "/loader"
 #define EMU_LOADER_REF 1000                           /* the row's ref: above every system index */
-static int loader_relish = -1;                        /* -1 = not loaded yet */
+static int loader_gallium = -1;                        /* -1 = not loaded yet */
 
-static int loader_is_relish(void)
+static int loader_is_gallium(void)
 {
-	if (loader_relish < 0) {
+	if (loader_gallium < 0) {
 		char v[16];
-		loader_relish = !read_file(LOADER_FILE, v, sizeof(v)) && !strncmp(v, "relish", 6);
+		loader_gallium = !read_file(LOADER_FILE, v, sizeof(v)) && !strncmp(v, "gallium", 7);
 	}
-	return loader_relish;
+	return loader_gallium;
 }
 
 static void loader_toggle(void)
 {
 	FILE *f;
-	loader_relish = !loader_is_relish();
-	if ((f = fopen(LOADER_FILE, "w"))) { fputs(loader_relish ? "relish\n" : "retroarch\n", f); fclose(f); }
+	loader_gallium = !loader_is_gallium();
+	if ((f = fopen(LOADER_FILE, "w"))) { fputs(loader_gallium ? "gallium\n" : "retroarch\n", f); fclose(f); }
 }
 
 static void emu_value(int si, char *out, size_t n)
@@ -3697,7 +3697,7 @@ static void build(void)
 				if (spid && sc_cur[0]) add_item("Game", sc_cur, 4);
 			}
 		} else if (ctx == 3) {                       /* Emulators: every supported system and the core it runs */
-			add_item("Core loader", loader_is_relish() ? "< Relish >" : "< RetroArch >", EMU_LOADER_REF);
+			add_item("Core loader", loader_is_gallium() ? "< Gallium >" : "< RetroArch >", EMU_LOADER_REF);
 			load_corerows();
 			for (int i = 0; i < nsys; i++) {
 				if (i == unk_sys) continue;
