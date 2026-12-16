@@ -4734,7 +4734,7 @@ static void draw_frame(float dt, float t, Uint32 now, float fade)
 		return;
 	}
 	draw_background(dt, t);
-	draw_header(scr == S_MAIN ? "MUSTARD" : screen_title(), scr == S_MAIN);
+	draw_header(scr == S_MAIN ? "GallaOS" : screen_title(), scr == S_MAIN);
 
 	switch (scr == S_CFGPAGE && (ctx <= 4 || ctx == CFG_BT || ctx == CFG_SCRAPER) ? -1 : scr) {   /* -1: pages with settings are lists, drawn by default: */
 	case S_MAIN: {
