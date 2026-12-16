@@ -3120,10 +3120,8 @@ static void sc_reap(void)
 	st = WIFEXITED(st) ? WEXITSTATUS(st) : 255;
 	sc_status_read();
 	art_reload = 1;                                      /* pick up new covers for the highlighted game */
-	if (st == 0 && !strcmp(sc_state, "done") && sc_total == 0)
-		show_notice("Scraper", "No games found for", "the chosen systems", "Check Select > System");
-	else if (st == 0 && !strcmp(sc_state, "done") && !sc_saved && !sc_missing)
-		show_notice("Scraping finished", "Every game is", "already up to date", "");
+	if (st == 0 && !strcmp(sc_state, "done") && !sc_saved && !sc_missing)
+		show_notice("Scraping finished", sc_total ? "Game details" : "No unscraped", sc_total ? "updated" : "games found", "");
 	else if (st == 0) {
 		snprintf(a, sizeof(a), "%d artwork saved", sc_saved);
 		snprintf(b, sizeof(b), "%d not found or failed", sc_missing);
@@ -3689,7 +3687,7 @@ static void build(void)
 			add_item(spid ? "Stop scraping" : "Start scraping", "", 2);
 			if (spid || strcmp(sc_state, "idle")) {
 				if (spid) {
-					if (sc_total) snprintf(buf, sizeof(buf), "%d / %d", sc_done, sc_total);
+					if (sc_total) snprintf(buf, sizeof(buf), "%d unscraped", sc_total - (sc_done ? sc_done - 1 : 0));
 					else snprintf(buf, sizeof(buf), "Starting");
 				}
 				else if (!strcmp(sc_state, "done") || !strcmp(sc_state, "stopped")) snprintf(buf, sizeof(buf), "%d saved, %d missed", sc_saved, sc_missing);
