@@ -1,9 +1,9 @@
 /* Renders the boot-up animation to an MP4 at 60 fps through the same draw code the device runs.
  *   boot_video <out.mp4> [pixels, default 960] [logo.ppm, P6 at that size: shown first, as the boot logo is on the device]
  * Needs ffmpeg. The logo comes from galla-display (build it with -DGALLA_LOGO_PREVIEW). */
-#define main mustard_main
+#define main xenon_main
 #define CANVAS_SYNC() mock_copy_to_surface(canvas)
-#include "../src/mustard-ui.c"
+#include "../src/xenon-ui.c"
 #undef main
 
 #define FPS 60
