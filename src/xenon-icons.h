@@ -1,12 +1,12 @@
 /*
- * mustard-icons.h - procedural line icons for the Mustard launcher.
+ * xenon-icons.h - procedural line icons for the Xenon launcher.
  *
  * Icons are described as stroked polylines in a unit square and rasterised
  * with an anti-aliased distance field, so no image assets or SVG support are
  * needed on the target. Pure C: no SDL here (also lets it be tested on a PC).
  */
-#ifndef MUSTARD_ICONS_H
-#define MUSTARD_ICONS_H
+#ifndef XENON_ICONS_H
+#define XENON_ICONS_H
 
 #include <math.h>
 #include <string.h>
