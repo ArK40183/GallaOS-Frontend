@@ -58,6 +58,7 @@
 #define TIME_FILE   GALLA_DIR "/playtime"             /* "<seconds>\t<path>", written by galla-session */
 #define COVER_DIR   GALLA_DIR "/covers"
 #define ART_DIR     ROMS_ROOT "/artwork"         /* ROMS:/artwork mirrors roms/: roms/gb/x/mario.gb -> artwork/gb/x/mario.gb.png */
+#define META_DIR     ROMS_ROOT "/metadata"         /* written by galla-scraper, mirrors roms/ like artwork does */
 #define APP_DIR     GALLA_DIR "/apps"
 #define CORE_SD_DIR GALLA_DIR "/cores"           /* cores installed by the Core Installer (ROMS:/galla/cores) */
 #ifndef COREOPTS_CONF
@@ -3122,7 +3123,7 @@ static void sc_reap(void)
 	if (st == 0 && !strcmp(sc_state, "done") && sc_total == 0)
 		show_notice("Scraper", "No games found for", "the chosen systems", "Check Select > System");
 	else if (st == 0 && !strcmp(sc_state, "done") && !sc_saved && !sc_missing)
-		show_notice("Scraping finished", "Every game already", "has artwork", "");
+		show_notice("Scraping finished", "Every game is", "already up to date", "");
 	else if (st == 0) {
 		snprintf(a, sizeof(a), "%d artwork saved", sc_saved);
 		snprintf(b, sizeof(b), "%d not found or failed", sc_missing);
@@ -4189,10 +4190,77 @@ static void load_cover(const Game *g)
 	}
 }
 
+/* ---- metadata written by galla-scraper: ROMS:/metadata/<same path as the ROM>.txt, key=value lines */
+#define META_LINES 96
+static char meta_key[PL];
+static char meta_head[64], meta_genre[64];
+static char meta_body[META_LINES][64];
+static int meta_n;
+
+static void meta_wrap(const char *s)
+{
+	const int w = PANEL_W / PXF_ADV;
+	while (*s && meta_n < META_LINES) {
+		while (*s == ' ') s++;
+		int len = (int)strlen(s), cut = len;
+		if (!len) break;
+		if (len > w) {
+			for (cut = w; cut > 0 && s[cut] != ' '; cut--) {}
+			if (!cut) for (cut = w; cut > 1 && (s[cut] & 0xC0) == 0x80; cut--) {}   /* never split a UTF-8 character */
+		}
+		snprintf(meta_body[meta_n++], sizeof(meta_body[0]), "%.*s", cut, s);
+		s += cut;
+	}
+}
+
+static void load_meta(const Game *g)
+{
+	static const char *keys[] = { "rating", "year", "genre", "desc", "developer", "publisher", "players" };
+	static const char *labels[] = { "Developer: ", "Publisher: ", "Players: " };
+	char path[PATH_MAX], buf[4096], extra[96];
+	char *val[7] = { 0 };
+	size_t tl = strlen(ROMS_TOP);
+	snprintf(meta_key, sizeof(meta_key), "%s", g->path);
+	meta_head[0] = meta_genre[0] = 0;
+	meta_n = 0;
+	if (strncmp(g->path, ROMS_TOP "/", tl + 1)) return;
+	snprintf(path, sizeof(path), META_DIR "%s.txt", g->path + tl);
+	if (read_file(path, buf, sizeof(buf))) return;
+	for (char *l = strtok(buf, "\r\n"); l; l = strtok(NULL, "\r\n")) {
+		char *eq = strchr(l, '=');
+		if (!eq) continue;
+		*eq = 0;
+		for (int i = 0; i < 7; i++) if (!strcmp(l, keys[i])) val[i] = eq + 1;
+	}
+	if (val[0]) snprintf(meta_head, sizeof(meta_head), "%.8s/5%s%.8s", val[0], val[1] ? "  " : "", val[1] ? val[1] : "");
+	else if (val[1]) snprintf(meta_head, sizeof(meta_head), "%.8s", val[1]);
+	if (val[2]) fit_text(val[2], 1, PANEL_W, meta_genre, sizeof(meta_genre));
+	if (val[3]) meta_wrap(val[3]);
+	for (int i = 0; i < 3; i++)
+		if (val[4 + i]) { snprintf(extra, sizeof(extra), "%s%s", labels[i], val[4 + i]); meta_wrap(extra); }
+}
+
+/* the description and credits fill what is left of the panel and scroll slowly when they do not fit */
+static void draw_meta(int px, int ty)
+{
+	if (meta_head[0]) { text(meta_head, 1, K_WHITE, px + PANEL_W / 2, ty, T_C, 255); ty += PXF_LINE; }
+	if (meta_genre[0]) { text(meta_genre, 1, K_DIM, px + PANEL_W / 2, ty, T_C, 255); ty += PXF_LINE; }
+	ty += 3;
+	int vis = (FOOT_Y - 2 - ty) / PXF_LINE, first = 0;
+	if (vis < 1) return;
+	if (meta_n > vis) {
+		int steps = meta_n - vis, t = (int)((SDL_GetTicks() - sel_since) / 900) % (steps + 6);
+		first = clampi(t - 3, 0, steps);                 /* pause at the top and the bottom */
+	}
+	for (int i = first; i < meta_n && i < first + vis; i++, ty += PXF_LINE)
+		text(meta_body[i], 1, K_DIM, px, ty, T_L, 255);
+}
+
 static void draw_preview(const Game *g)
 {
 	int px = PANEL_X, py = LIST_TOP + 2;
 	char tag[64], line[4][64];
+	if (art_reload || strcmp(meta_key, g->path)) load_meta(g);   /* before load_cover, which clears art_reload */
 	load_cover(g);
 	pshadow(px, py, PANEL_W, PANEL_W, 130);
 	pbox(px, py, PANEL_W, PANEL_W, K_PANEL, K_REDL);
@@ -4222,12 +4290,13 @@ static void draw_preview(const Game *g)
 		rect(px + 4 + 14, py + 4 + 22, COVER - 28, 36, K_BLACK);
 		text(ini, 4, K_WHITE, px + 4 + COVER / 2, py + 4 + 26, T_C | T_BOLD, 255);
 	}
-	int nl = wrap_text(g->title, PANEL_W / PXF_ADV, 3, line);
+	int nl = wrap_text(g->title, PANEL_W / PXF_ADV, meta_head[0] || meta_genre[0] || meta_n ? 2 : 3, line);
 	int ty = py + PANEL_W + 6;
 	for (int i = 0; i < nl; i++, ty += PXF_LINE) text(line[i], 1, K_WHITE, px + PANEL_W / 2, ty, T_C, 255);
 	ty += 3;
 	snprintf(tag, sizeof(tag), "%s - %d play%s", systems[g->sys].tag, sel_plays, sel_plays == 1 ? "" : "s");
 	text(tag, 1, K_DIM, px + PANEL_W / 2, ty, T_C, 255);
+	draw_meta(px, ty + PXF_LINE);
 }
 
 static void draw_folder_card(void)
