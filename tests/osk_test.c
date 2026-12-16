@@ -1,7 +1,7 @@
-/* Logic tests for the on-screen keyboard (src/mustard-osk.h): editing, caret, shift, limits, callbacks.
+/* Logic tests for the on-screen keyboard (src/xenon-osk.h): editing, caret, shift, limits, callbacks.
  * Like snapshot.c it #includes the launcher so it can drive the real keyboard through its real input path. */
-#define main mustard_main
-#include "../src/mustard-ui.c"
+#define main xenon_main
+#include "../src/xenon-ui.c"
 #undef main
 
 static int fails, checks;
